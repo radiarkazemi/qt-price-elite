@@ -21,7 +21,7 @@ grp = "Core"
 autoTune = input.bool(true, "Auto-tune for chart TF", group=grp, tooltip="1m/scalp: faster pivots, reclaim optional. Higher TF: stricter.")
 pivLenIn = input.int(4, "Pivot length", minval=2, maxval=20, group=grp)
 maxKeep  = input.int(15, "ERL levels per side", minval=3, maxval=40, group=grp)
-mssWait  = input.int(40, "Max bars sweep→MSS", minval=5, maxval=100, group=grp)
+mssWaitIn = input.int(60, "Max bars sweep→MSS", minval=5, maxval=200, group=grp)
 minSwing = input.float(0.20, "Min swing (x ATR)", minval=0.05, step=0.05, group=grp)
 dispMin  = input.float(0.10, "Min MSS body (x ATR) 0=off", minval=0.0, step=0.05, group=grp)
 requireReclaimIn = input.bool(false, "Require ERL reclaim before MSS", group=grp, tooltip="OFF = more signals (recommended for 1m). ON = stricter ICT sequence.")
@@ -100,8 +100,8 @@ useMTFFilter = input.bool(false, "Hard MTF vote filter", group=grpF)
 mtfNeed = input.int(2, "Hard MTF votes needed", minval=1, maxval=5, group=grpF)
 blockOppHTF = input.bool(false, "Hard block against HTF+MTF", group=grpF, tooltip="OFF by default so 1m scalps can print. Turn ON for stricter HTF alignment.")
 slLockBars = input.int(3, "Cooldown after SL (bars)", minval=0, maxval=30, group=grpF)
-minRiskATR = input.float(0.12, "Min SL distance (x ATR)", minval=0.05, step=0.05, group=grpF)
-maxRiskATR = input.float(4.00, "Max SL distance (x ATR)", minval=0.5, step=0.1, group=grpF)
+minRiskATR = input.float(0.08, "Min SL distance (x ATR)", minval=0.0, step=0.05, group=grpF)
+maxRiskATR = input.float(0.0, "Max SL distance (x ATR) 0=off", minval=0.0, step=0.5, group=grpF, tooltip="0 = disabled. Gold 1m sweeps are often >4 ATR — keeping a low max was blocking almost every signal.")
 
 htfTF = input.timeframe("15", "HTF bias TF")
 htfPiv = input.int(4, "HTF pivot", minval=2, maxval=12)
@@ -122,7 +122,9 @@ volSma = ta.sma(volume, 20)
 isScalpTF = timeframe.isintraday and timeframe.multiplier <= 5
 pivLen = autoTune ? (timeframe.isintraday ? (timeframe.multiplier <= 1 ? 3 : timeframe.multiplier <= 5 ? 4 : pivLenIn) : math.max(pivLenIn, 5)) : pivLenIn
 requireReclaim = autoTune ? (isScalpTF ? false : requireReclaimIn) : requireReclaimIn
-cdBars = autoCD ? (timeframe.isintraday ? (timeframe.multiplier <= 1 ? 5 : timeframe.multiplier <= 5 ? 4 : 3) : 2) : cooldown
+mssWait = autoTune ? (timeframe.isintraday ? (timeframe.multiplier <= 1 ? 90 : timeframe.multiplier <= 5 ? 70 : mssWaitIn) : mssWaitIn) : mssWaitIn
+mssLook = isScalpTF ? math.max(6, pivLen * 2) : math.max(10, pivLen * 4)
+cdBars = autoCD ? (timeframe.isintraday ? (timeframe.multiplier <= 1 ? 4 : timeframe.multiplier <= 5 ? 4 : 3) : 2) : cooldown
 barOK = not confirmClose or barstate.isconfirmed
 
 // Clean chart overrides ICT drawings (scoring still runs)
@@ -493,9 +495,14 @@ if array.size(hPx) > 0
             armS := true
             recS := false
             armSB := bar_index
-            // Freeze MSS only if structurally valid (below swept ERL)
-            float cand = not na(lastL) ? lastL : ta.lowest(low, pivLen * 3)
-            if (first or na(mssSellLvl)) and cand < px
+            // Freeze MSS: scalp uses nearby internal low (reachable). Swing uses last pivot low.
+            float nearLow = ta.lowest(low[1], mssLook)
+            float swingLow = not na(lastL) ? lastL : nearLow
+            float cand = isScalpTF ? nearLow : swingLow
+            // Always keep a reachable level below swept ERL (was: invalid MSS → instant disarm → zero signals)
+            if na(cand) or cand >= px
+                cand := px - math.max(atr * 0.35, syminfo.mintick * 5)
+            if first or na(mssSellLvl)
                 mssSellLvl := cand
         i -= 1
 
@@ -514,8 +521,12 @@ if array.size(lPx) > 0
             armL := true
             recL := false
             armLB := bar_index
-            float candB = not na(lastH) ? lastH : ta.highest(high, pivLen * 3)
-            if (firstL or na(mssBuyLvl)) and candB > px
+            float nearHigh = ta.highest(high[1], mssLook)
+            float swingHigh = not na(lastH) ? lastH : nearHigh
+            float candB = isScalpTF ? nearHigh : swingHigh
+            if na(candB) or candB <= px
+                candB := px + math.max(atr * 0.35, syminfo.mintick * 5)
+            if firstL or na(mssBuyLvl)
                 mssBuyLvl := candB
         j -= 1
 
@@ -694,12 +705,14 @@ htfSellOK = not blockOppHTF or htf != 1 or bearV > bullV
 htfBuyOK  = not blockOppHTF or htf != -1 or bullV > bearV
 gapOK = (na(lastSig) or bar_index - lastSig >= cdBars) and (na(lockUntil) or bar_index > lockUntil)
 
-// Risk sanity for SL placement
+// Risk sanity for SL placement (maxRiskATR <= 0 disables the ceiling — critical for XAUUSD)
 f_riskOK(bool isSell) =>
     float en = close
     float sl = isSell ? nz(swHi, high) + slBuff * atr : nz(swLo, low) - slBuff * atr
-    float risk = math.abs(en - sl) / atr
-    risk >= minRiskATR and risk <= maxRiskATR
+    float risk = math.abs(en - sl) / math.max(atr, syminfo.mintick)
+    bool minOK = minRiskATR <= 0 or risk >= minRiskATR
+    bool maxOK = maxRiskATR <= 0 or risk <= maxRiskATR
+    minOK and maxOK
 
 baseSellRaw = coreSell and not sellIntoPump and flowSell and htfSellOK and scS >= normalScore and gapOK and f_riskOK(true)
 baseBuyRaw  = coreBuy and not buyIntoDump and flowBuy and htfBuyOK and scB >= normalScore and gapOK and f_riskOK(false)
@@ -732,11 +745,21 @@ var int nB = 0
 var int nS = 0
 var int nStrong = 0
 var int nElite = 0
+var int nArm = 0
+var int nCore = 0
+var int nBlocked = 0
 var int wins = 0
 var int losses = 0
 var int winsStrong = 0
 var int lossesStrong = 0
 var int replaced = 0
+
+if justArmedS or justArmedL
+    nArm += 1
+if coreSell or coreBuy
+    nCore += 1
+if (coreSell or coreBuy) and not gateSell and not gateBuy
+    nBlocked += 1
 var bool trdOn = false
 var bool trdLong = false
 var bool trdWasStrong = false
@@ -928,22 +951,22 @@ if barstate.islast
     table.cell(dash, 1, 3, htf == 1 ? "BULL" : htf == -1 ? "BEAR" : "—", text_color=htf == 1 ? cBuy : htf == -1 ? cSell : color.gray, text_size=size.tiny)
     table.cell(dash, 0, 4, "MTF B/S", text_color=color.silver, text_size=size.tiny)
     table.cell(dash, 1, 4, str.tostring(bullV) + " / " + str.tostring(bearV), text_color=color.white, text_size=size.tiny)
-    table.cell(dash, 0, 5, "ICT hard B/S", text_color=color.silver, text_size=size.tiny)
-    table.cell(dash, 1, 5, str.tostring(ictBuyHard) + " / " + str.tostring(ictSellHard), text_color=cStrong, text_size=size.tiny)
-    table.cell(dash, 0, 6, "FVG / OB", text_color=color.silver, text_size=size.tiny)
-    table.cell(dash, 1, 6, (inBullFVG ? "↑FVG " : "") + (inBearFVG ? "↓FVG " : "") + (inBullOB ? "↑OB " : "") + (inBearOB ? "↓OB" : "") + (not inBullFVG and not inBearFVG and not inBullOB and not inBearOB ? "—" : ""), text_color=color.white, text_size=size.tiny)
+    table.cell(dash, 0, 5, "Pipeline", text_color=color.silver, text_size=size.tiny)
+    table.cell(dash, 1, 5, "A" + str.tostring(nArm) + " → C" + str.tostring(nCore) + " → X" + str.tostring(nBlocked), text_color=cStrong, text_size=size.tiny)
+    table.cell(dash, 0, 6, "ERLs live", text_color=color.silver, text_size=size.tiny)
+    table.cell(dash, 1, 6, str.tostring(array.size(hPx)) + "H / " + str.tostring(array.size(lPx)) + "L", text_color=color.white, text_size=size.tiny)
     table.cell(dash, 0, 7, "Last", text_color=color.silver, text_size=size.tiny)
     table.cell(dash, 1, 7, lastTier + " " + str.tostring(lastScore), text_color=color.white, text_size=size.tiny)
     table.cell(dash, 0, 8, "Signals B/S", text_color=color.silver, text_size=size.tiny)
-    table.cell(dash, 1, 8, str.tostring(nB) + " / " + str.tostring(nS), text_color=color.white, text_size=size.tiny)
+    table.cell(dash, 1, 8, str.tostring(nB) + " / " + str.tostring(nS), text_color=nB + nS > 0 ? #1D9E75 : color.orange, text_size=size.tiny)
     table.cell(dash, 0, 9, "STRONG/ELITE", text_color=color.silver, text_size=size.tiny)
     table.cell(dash, 1, 9, str.tostring(nStrong) + " / " + str.tostring(nElite), text_color=cStrong, text_size=size.tiny)
     table.cell(dash, 0, 10, "WR all", text_color=color.silver, text_size=size.tiny)
     table.cell(dash, 1, 10, na(wr) ? "n/a" : str.tostring(wr) + "% (" + str.tostring(closedN) + ")", text_color=not na(wr) and wr >= 55 ? #1D9E75 : color.orange, text_size=size.tiny)
     table.cell(dash, 0, 11, "WR strong", text_color=color.silver, text_size=size.tiny)
     table.cell(dash, 1, 11, na(wrS) ? "n/a" : str.tostring(wrS) + "% (" + str.tostring(closedStrong) + ")", text_color=not na(wrS) and wrS >= 60 ? #1D9E75 : color.orange, text_size=size.tiny)
-    table.cell(dash, 0, 12, "Replaced", text_color=color.silver, text_size=size.tiny)
-    table.cell(dash, 1, 12, str.tostring(replaced), text_color=color.gray, text_size=size.tiny)
+    table.cell(dash, 0, 12, "MSS wait", text_color=color.silver, text_size=size.tiny)
+    table.cell(dash, 1, 12, str.tostring(mssWait) + " bars | piv " + str.tostring(pivLen), text_color=color.gray, text_size=size.tiny)
     table.cell(dash, 0, 13, "Status", text_color=color.silver, text_size=size.tiny)
     table.cell(dash, 1, 13, status, text_color=color.orange, text_size=size.tiny)
 
