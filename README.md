@@ -53,6 +53,11 @@ Real entries are labeled **`QT BUY` / `QT SELL` / `QT STRONG` / `QT ELITE`** onl
 
 Default **Clean chart** hides ICT drawings so the chart is not flooded with CISD markers.
 
+## Backtest note (XAU 1m)
+
+Loose early-reclaim defaults printed ~278 trades/week at **~36% WR** (negative expectancy).  
+Quality gates (0.9 ATR anti-chase, 5-bar window, 0.25 sweep, 0.45 body) cut that to ~39 trades at **~54% WR** on the same sample. See `research/RESULTS.md`.
+
 ## Recommended settings
 
 | Chart | Display mode |

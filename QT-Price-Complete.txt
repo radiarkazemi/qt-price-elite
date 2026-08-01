@@ -26,21 +26,24 @@ minSwing = input.float(0.20, "Min swing (x ATR)", minval=0.05, step=0.05, group=
 dispMin  = input.float(0.10, "Min MSS body (x ATR) 0=off", minval=0.0, step=0.05, group=grp)
 requireReclaimIn = input.bool(false, "Require ERL reclaim before MSS", group=grp, tooltip="Only applies to MSS-break entries.")
 entryModeIn = input.string("Early reclaim", "Entry trigger", options=["Early reclaim", "MSS break", "Both"], group=grp, tooltip="Early reclaim = enter when price closes back through swept ERL (faster). MSS break = wait for structure shift (later).")
-maxExtATRIn = input.float(1.60, "Anti-chase max extension (x ATR)", minval=0.5, step=0.1, group=grp, tooltip="Block entries after price already ran too far from the sweep. Stops late STRONG chase signals.")
-entryWindowIn = input.int(12, "Max bars sweep→entry", minval=3, maxval=80, group=grp, tooltip="If no entry within this many bars after arm, cancel. Prevents late chase.")
+maxExtATRIn = input.float(0.90, "Anti-chase max extension (x ATR)", minval=0.4, step=0.1, group=grp, tooltip="Backtested on XAU 1m: 0.9 beat 1.6. Larger values chase late moves and kill win-rate.")
+entryWindowIn = input.int(5, "Max bars sweep→entry", minval=3, maxval=80, group=grp, tooltip="Backtested: 5 bars on 1m. Longer windows add late losers.")
+minSweepATR = input.float(0.25, "Min sweep depth (x ATR)", minval=0.0, step=0.05, group=grp, tooltip="Ignore tiny liquidity nicks. Backtested sweet spot ~0.25 ATR.")
+reclaimDepthATR = input.float(0.08, "Min reclaim beyond ERL (x ATR)", minval=0.0, step=0.02, group=grp, tooltip="Close must push this far past swept ERL — filters weak touches.")
+minBodyFrac = input.float(0.45, "Min rejection body fraction", minval=0.0, maxval=1.0, step=0.05, group=grp, tooltip="body/range of entry candle. 0.45+ selects real rejection candles.")
 confirmClose = input.bool(true, "Confirm signals on bar close", group=grp, tooltip="ON = non-repainting entries. OFF = earlier but can vanish mid-bar.")
 autoCD   = input.bool(true, "Auto cooldown by chart TF", group=grp)
-cooldown = input.int(5, "Manual cooldown bars", minval=0, maxval=40, group=grp)
+cooldown = input.int(8, "Manual cooldown bars", minval=0, maxval=40, group=grp)
 cERL = input.color(#C67E2D, "ERL", group=grp)
 cBuy = input.color(#1E6BD6, "BUY", group=grp)
 cSell = input.color(#E23A44, "SELL", group=grp)
 cStrong = input.color(#FFD54F, "STRONG accent", group=grp)
 
 grpD = "Display"
-dispMode = input.string("All + dim weak", "Signal display", options=["All signals", "All + dim weak", "Strong+ only"], group=grpD)
+dispMode = input.string("Strong+ only", "Signal display", options=["All signals", "All + dim weak", "Strong+ only"], group=grpD)
 cleanChart = input.bool(true, "Clean chart (hide ICT drawings)", group=grpD, tooltip="Hides CISD/FVG/OB/LQ drawings. Real QT BUY/SELL still print. ICT still scores in background.")
-showGhost = input.bool(true, "Show filtered setups (ghost)", group=grpD, tooltip="Shows ×filt when a core setup was blocked — proves the engine is alive.")
-showArmed = input.bool(true, "Show ARMED markers", group=grpD, tooltip="Small marker when sweep arms a side and waits for MSS.")
+showGhost = input.bool(false, "Show filtered setups (ghost)", group=grpD, tooltip="Shows ×filt when a core setup was blocked.")
+showArmed = input.bool(false, "Show ARMED markers", group=grpD, tooltip="OFF by default — ARMED spam is not a trade signal.")
 showERLlbl = input.bool(false, "Label every ERL", group=grpD)
 showGuides = input.bool(true, "Dotted frozen MSS guide", group=grpD)
 showMTFpanel = input.bool(true, "Show MTF bias panel", group=grpD)
@@ -89,10 +92,10 @@ wOB     = input.int(7,  "Weight: Order Block", group=grpS)
 wLQZ    = input.int(6,  "Weight: Liquidity zone", group=grpS)
 wMSS    = input.int(6,  "Weight: fresh MSS context", group=grpS)
 
-strongScore = input.int(65, "STRONG min score", minval=50, maxval=100, group=grpS)
-eliteScore  = input.int(80, "ELITE min score", minval=60, maxval=100, group=grpS)
+strongScore = input.int(68, "STRONG min score", minval=50, maxval=100, group=grpS)
+eliteScore  = input.int(82, "ELITE min score", minval=60, maxval=100, group=grpS)
 strongMTF   = input.int(2, "STRONG min MTF votes", minval=1, maxval=5, group=grpS)
-normalScore = input.int(35, "NORMAL min score to print", minval=0, maxval=100, group=grpS)
+normalScore = input.int(50, "NORMAL min score to print", minval=0, maxval=100, group=grpS)
 needStructForStrong = input.bool(false, "STRONG must match structure trend", group=grpS)
 needSessionStrong = input.bool(false, "STRONG only in killzone", group=grpS)
 eliteNeedICT = input.bool(true, "ELITE needs ≥2 hard ICT hits", group=grpS, tooltip="Hard hits = in FVG / fresh CISD / in OB / swept liquidity (near-zone alone does not count).")
@@ -126,11 +129,12 @@ isScalpTF = timeframe.isintraday and timeframe.multiplier <= 5
 pivLen = autoTune ? (timeframe.isintraday ? (timeframe.multiplier <= 1 ? 3 : timeframe.multiplier <= 5 ? 4 : pivLenIn) : math.max(pivLenIn, 5)) : pivLenIn
 requireReclaim = autoTune ? (isScalpTF ? false : requireReclaimIn) : requireReclaimIn
 entryMode = autoTune and isScalpTF ? "Early reclaim" : entryModeIn
-maxExtATR = autoTune and isScalpTF ? math.min(maxExtATRIn, 1.60) : maxExtATRIn
-entryWindow = autoTune ? (timeframe.isintraday ? (timeframe.multiplier <= 1 ? 10 : timeframe.multiplier <= 5 ? 14 : entryWindowIn) : entryWindowIn) : entryWindowIn
+// Backtested XAU 1m defaults (quality_A): ext 0.9, window 5, cd 8
+maxExtATR = autoTune and isScalpTF ? math.min(maxExtATRIn, 0.90) : maxExtATRIn
+entryWindow = autoTune ? (timeframe.isintraday ? (timeframe.multiplier <= 1 ? 5 : timeframe.multiplier <= 5 ? 7 : entryWindowIn) : entryWindowIn) : entryWindowIn
 mssWait = autoTune ? (timeframe.isintraday ? (timeframe.multiplier <= 1 ? 90 : timeframe.multiplier <= 5 ? 70 : mssWaitIn) : mssWaitIn) : mssWaitIn
 mssLook = isScalpTF ? math.max(4, pivLen * 2) : math.max(10, pivLen * 4)
-cdBars = autoCD ? (timeframe.isintraday ? (timeframe.multiplier <= 1 ? 3 : timeframe.multiplier <= 5 ? 4 : 3) : 2) : cooldown
+cdBars = autoCD ? (timeframe.isintraday ? (timeframe.multiplier <= 1 ? 8 : timeframe.multiplier <= 5 ? 6 : 3) : 2) : cooldown
 barOK = not confirmClose or barstate.isconfirmed
 
 // Clean chart overrides ICT drawings (scoring still runs)
@@ -631,13 +635,24 @@ if armL and bar_index - armLB > entryWindow and entryMode == "Early reclaim"
 useEarly = entryMode == "Early reclaim" or entryMode == "Both"
 useMSS = entryMode == "MSS break" or entryMode == "Both"
 
-// EARLY: sweep → close back through ERL (rejection). Much sooner than full MSS.
-earlySell = useEarly and armS and recS and not na(erlS) and close < erlS and close < open and dispOK and barOK and notLateS and inWinEarlyS
-earlyBuy  = useEarly and armL and recL and not na(erlL) and close > erlL and close > open and dispOK and barOK and notLateL and inWinEarlyL
+// Quality gates (from XAU 1m backtest — cut junk sweeps / weak touches)
+sweepErlS = armS and not na(erlS) and not na(swHi) ? (swHi - erlS) / math.max(atr, syminfo.mintick) : 0.0
+sweepErlL = armL and not na(erlL) and not na(swLo) ? (erlL - swLo) / math.max(atr, syminfo.mintick) : 0.0
+reclDepthS = armS and not na(erlS) ? (erlS - close) / math.max(atr, syminfo.mintick) : 0.0
+reclDepthL = armL and not na(erlL) ? (close - erlL) / math.max(atr, syminfo.mintick) : 0.0
+bodyFracOK = bodyClean >= minBodyFrac
+sweepOK_S = sweepErlS >= minSweepATR
+sweepOK_L = sweepErlL >= minSweepATR
+reclOK_S = reclDepthS >= reclaimDepthATR
+reclOK_L = reclDepthL >= reclaimDepthATR
 
-// CONFIRM: classic MSS break (also anti-chase gated so it cannot print after the move is gone)
-mssSell = useMSS and armS and not na(mssSellLvl) and close < mssSellLvl and dispOK and reclaimOK_S and barOK and notLateS and inWinMssS
-mssBuy  = useMSS and armL and not na(mssBuyLvl) and close > mssBuyLvl and dispOK and reclaimOK_L and barOK and notLateL and inWinMssL
+// EARLY: sweep → close back through ERL (rejection). Quality-gated.
+earlySell = useEarly and armS and recS and not na(erlS) and close < erlS and close < open and dispOK and barOK and notLateS and inWinEarlyS and bodyFracOK and sweepOK_S and reclOK_S
+earlyBuy  = useEarly and armL and recL and not na(erlL) and close > erlL and close > open and dispOK and barOK and notLateL and inWinEarlyL and bodyFracOK and sweepOK_L and reclOK_L
+
+// CONFIRM: classic MSS break (also anti-chase + quality gated)
+mssSell = useMSS and armS and not na(mssSellLvl) and close < mssSellLvl and dispOK and reclaimOK_S and barOK and notLateS and inWinMssS and bodyFracOK and sweepOK_S
+mssBuy  = useMSS and armL and not na(mssBuyLvl) and close > mssBuyLvl and dispOK and reclaimOK_L and barOK and notLateL and inWinMssL and bodyFracOK and sweepOK_L
 
 coreSell = earlySell or mssSell
 coreBuy  = earlyBuy or mssBuy
@@ -770,11 +785,11 @@ baseBuyRaw  = coreBuy and not buyIntoDump and flowBuy and htfBuyOK and scB >= no
 baseSell = baseSellRaw and not (baseBuyRaw and scB > scS)
 baseBuy  = baseBuyRaw and not (baseSellRaw and scS >= scB)
 
-// Early entries should not wait for heavy MTF pile-up (that only happens after the move)
-mtfNeedStrongS = entryEarlyS ? 1 : strongMTF
-mtfNeedStrongB = entryEarlyL ? 1 : strongMTF
-isStrongSell = baseSell and scS >= strongScore and bearV >= mtfNeedStrongS and (not needStructForStrong or structTrend == -1) and (not needSessionStrong or inSession) and (not strongNeedReclaim or recS)
-isStrongBuy  = baseBuy and scB >= strongScore and bullV >= mtfNeedStrongB and (not needStructForStrong or structTrend == 1) and (not needSessionStrong or inSession) and (not strongNeedReclaim or recL)
+// Early STRONG still needs at least 2 MTF votes (1 was too loose in backtests)
+mtfNeedStrongS = math.max(strongMTF, entryEarlyS ? 2 : strongMTF)
+mtfNeedStrongB = math.max(strongMTF, entryEarlyL ? 2 : strongMTF)
+isStrongSell = baseSell and scS >= strongScore and bearV >= mtfNeedStrongS and sweepOK_S and bodyFracOK and (not needStructForStrong or structTrend == -1) and (not needSessionStrong or inSession) and (not strongNeedReclaim or recS)
+isStrongBuy  = baseBuy and scB >= strongScore and bullV >= mtfNeedStrongB and sweepOK_L and bodyFracOK and (not needStructForStrong or structTrend == 1) and (not needSessionStrong or inSession) and (not strongNeedReclaim or recL)
 isEliteSell = isStrongSell and scS >= eliteScore and (recS or coolForSell) and (not eliteNeedICT or ictSellHard >= 2) and notLateS
 isEliteBuy  = isStrongBuy and scB >= eliteScore and (recL or coolForBuy) and (not eliteNeedICT or ictBuyHard >= 2) and notLateL
 
