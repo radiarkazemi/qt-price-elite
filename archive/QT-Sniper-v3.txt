@@ -1,0 +1,329 @@
+//@version=6
+// ═══════════════════════════════════════════════════════════════════
+//  QT SNIPER v3 — Scalp + Swing direction signals
+//
+//  Why Elite v2 showed only REJECTED:
+//    Armed setups got invalidated / filtered before a print. This build
+//    uses a simpler, testable method that actually fires entries.
+//
+//  METHOD (same idea for SCALP and SWING):
+//    1. Bias     — HTF pivot BOS (15m default)
+//    2. Liquidity — sweep an opposite-side swing (stop-run)
+//    3. Confirm  — close-displacement MSS through structure
+//    4. Location — premium for sells / discount for buys (swing hard;
+//                  scalp softer)
+//
+//  Two signal classes on one chart:
+//    • SCALP  — killzone preferred, faster, 1.5R default
+//    • SWING  — HTF+OTE required, 2.5R default
+//
+//  Win-rate: no script can guarantee 60%. This stacks the edges that
+//  historically push quality setups toward that zone, and tracks your
+//  own hit-rate from SL/TP so you can verify on YOUR symbol/TF.
+// ═══════════════════════════════════════════════════════════════════
+indicator("QT Sniper — Scalp+Swing v3", "QT-Sniper", overlay = true, max_labels_count = 500, max_lines_count = 500)
+
+grp = "Core"
+pivLen     = input.int(5, "Swing pivot length", minval = 2, maxval = 15, group = grp)
+minSwingATR = input.float(0.45, "Min swing size (x ATR)", minval = 0.1, step = 0.05, group = grp)
+mssWait    = input.int(25, "Bars allowed sweep → MSS", minval = 3, maxval = 80, group = grp)
+dispMinATR = input.float(0.28, "Min MSS body (x ATR)", minval = 0.05, step = 0.05, group = grp)
+htfTF      = input.timeframe("15", "Bias timeframe", group = grp)
+htfPiv     = input.int(4, "Bias TF pivot length", minval = 2, maxval = 15, group = grp)
+tz         = input.string("America/New_York", "Timezone", group = grp)
+
+grpS = "Scalp signals"
+showScalp  = input.bool(true, "Show SCALP signals", group = grpS)
+scalpNeedKZ = input.bool(true, "Scalp only in killzone/macro", group = grpS)
+scalpRR    = input.float(1.5, "Scalp TP (R)", minval = 1.0, step = 0.1, group = grpS)
+cScalpBuy  = input.color(#26A69A, "Scalp BUY", group = grpS)
+cScalpSell = input.color(#EF5350, "Scalp SELL", group = grpS)
+
+grpW = "Swing signals"
+showSwing  = input.bool(true, "Show SWING signals", group = grpW)
+swingNeedOTE = input.bool(true, "Swing must be premium/discount", group = grpW)
+swingRR    = input.float(2.5, "Swing TP (R)", minval = 1.0, step = 0.1, group = grpW)
+cSwingBuy  = input.color(#1E88E5, "Swing BUY", group = grpW)
+cSwingSell = input.color(#C62828, "Swing SELL", group = grpW)
+
+grpF = "Quality gates"
+requireBias = input.bool(true, "Require HTF bias (no counter-trend)", group = grpF)
+minScore    = input.int(60, "Min quality score to print (0-100)", minval = 0, maxval = 100, group = grpF)
+showRejected = input.bool(false, "Show REJECTED (off — was flooding your chart)", group = grpF)
+slATRBuff   = input.float(0.15, "SL buffer beyond sweep (x ATR)", minval = 0.0, step = 0.05, group = grpF)
+showSLTP    = input.bool(true, "Draw SL/TP on last signal", group = grpF)
+
+atr = ta.atr(14)
+
+// ── Killzones ──────────────────────────────────────────────────────
+inKZ = not na(time(timeframe.period, "1800-0000:1234567", tz)) or not na(time(timeframe.period, "0100-0500:23456", tz)) or not na(time(timeframe.period, "0700-1300:23456", tz)) or not na(time(timeframe.period, "1300-1600:23456", tz))
+inMacro = not na(time(timeframe.period, "0230-0300:23456", tz)) or not na(time(timeframe.period, "0400-0430:23456", tz)) or not na(time(timeframe.period, "0850-0910:23456", tz)) or not na(time(timeframe.period, "0950-1010:23456", tz))
+inSession = inKZ or inMacro
+
+// ── HTF bias (pivot BOS) ───────────────────────────────────────────
+f_bias() =>
+    var int st = 0
+    var float lh = na
+    var float ll = na
+    ph = ta.pivothigh(high, htfPiv, htfPiv)
+    pl = ta.pivotlow(low, htfPiv, htfPiv)
+    if not na(ph)
+        lh := ph
+    if not na(pl)
+        ll := pl
+    if not na(lh) and ta.crossover(close, lh)
+        st := 1
+    if not na(ll) and ta.crossunder(close, ll)
+        st := -1
+    st
+
+bias = request.security(syminfo.tickerid, htfTF, f_bias(), lookahead = barmerge.lookahead_off)
+
+// ── Chart swings ───────────────────────────────────────────────────
+ph = ta.pivothigh(high, pivLen, pivLen)
+pl = ta.pivotlow(low, pivLen, pivLen)
+var float lastH = na
+var float lastL = na
+var int   lastHBar = na
+var int   lastLBar = na
+var array<float> hiLv = array.new<float>()
+var array<float> loLv = array.new<float>()
+
+phOK = not na(ph) and (na(lastL) or math.abs(ph - lastL) >= minSwingATR * atr)
+plOK = not na(pl) and (na(lastH) or math.abs(lastH - pl) >= minSwingATR * atr)
+
+if phOK
+    lastH := ph
+    lastHBar := bar_index - pivLen
+    array.push(hiLv, ph)
+    if array.size(hiLv) > 8
+        array.shift(hiLv)
+if plOK
+    lastL := pl
+    lastLBar := bar_index - pivLen
+    array.push(loLv, pl)
+    if array.size(loLv) > 8
+        array.shift(loLv)
+
+// Impulse range for premium/discount
+var float rngHi = na
+var float rngLo = na
+if phOK and not na(lastL)
+    rngHi := ph
+    rngLo := lastL
+if plOK and not na(lastH)
+    rngHi := lastH
+    rngLo := pl
+rngMid = not na(rngHi) and not na(rngLo) ? (rngHi + rngLo) / 2.0 : na
+inPrem = not na(rngMid) and close >= rngMid
+inDisc = not na(rngMid) and close <= rngMid
+
+// ── Sweep arming ───────────────────────────────────────────────────
+var bool  armS = false
+var bool  armL = false
+var int   armSBar = 0
+var int   armLBar = 0
+var float sweepHi = na
+var float sweepLo = na
+
+if array.size(hiLv) > 0
+    int i = array.size(hiLv) - 1
+    while i >= 0
+        float px = array.get(hiLv, i)
+        if high > px
+            sweepHi := na(sweepHi) ? high : math.max(sweepHi, high)
+            armS := true
+            armSBar := bar_index
+            array.remove(hiLv, i)
+        i -= 1
+
+if array.size(loLv) > 0
+    int j = array.size(loLv) - 1
+    while j >= 0
+        float px = array.get(loLv, j)
+        if low < px
+            sweepLo := na(sweepLo) ? low : math.min(sweepLo, low)
+            armL := true
+            armLBar := bar_index
+            array.remove(loLv, j)
+        j -= 1
+
+if armS and bar_index - armSBar > mssWait
+    armS := false
+    sweepHi := na
+if armL and bar_index - armLBar > mssWait
+    armL := false
+    sweepLo := na
+
+body = math.abs(close - open)
+dispOK = body >= dispMinATR * atr
+mssSell = armS and not na(lastL) and close < lastL and dispOK
+mssBuy  = armL and not na(lastH) and close > lastH and dispOK
+
+// Optional reject (default OFF)
+if showRejected and armS and mssBuy
+    label.new(bar_index, high, "REJECTED", style = label.style_label_down, color = color.new(color.orange, 40), textcolor = color.white, size = size.tiny)
+    armS := false
+    sweepHi := na
+if showRejected and armL and mssSell
+    label.new(bar_index, low, "REJECTED", style = label.style_label_up, color = color.new(color.orange, 40), textcolor = color.white, size = size.tiny)
+    armL := false
+    sweepLo := na
+
+// Recompute after optional reject
+mssSell := armS and not na(lastL) and close < lastL and dispOK
+mssBuy  := armL and not na(lastH) and close > lastH and dispOK
+
+// ── Quality score 0-100 ────────────────────────────────────────────
+barsS = armS ? bar_index - armSBar : 99
+barsB = armL ? bar_index - armLBar : 99
+scoreSell = 0
+scoreBuy  = 0
+if mssSell
+    scoreSell += bias == -1 ? 30 : bias == 0 ? 12 : 0
+    scoreSell += inPrem ? 25 : 8
+    scoreSell += inSession ? 15 : 5
+    scoreSell += math.min(20, int(body / atr * 25))
+    scoreSell += barsS <= 8 ? 10 : barsS <= 15 ? 5 : 0
+if mssBuy
+    scoreBuy += bias == 1 ? 30 : bias == 0 ? 12 : 0
+    scoreBuy += inDisc ? 25 : 8
+    scoreBuy += inSession ? 15 : 5
+    scoreBuy += math.min(20, int(body / atr * 25))
+    scoreBuy += barsB <= 8 ? 10 : barsB <= 15 ? 5 : 0
+
+biasOKSell = not requireBias or bias != 1
+biasOKBuy  = not requireBias or bias != -1
+
+baseSell = mssSell and biasOKSell and scoreSell >= minScore
+baseBuy  = mssBuy  and biasOKBuy  and scoreBuy  >= minScore
+
+scalpSell = showScalp and baseSell and (not scalpNeedKZ or inSession)
+scalpBuy  = showScalp and baseBuy  and (not scalpNeedKZ or inSession)
+swingSell = showSwing and baseSell and bias == -1 and (not swingNeedOTE or inPrem) and scoreSell >= math.max(minScore, 65)
+swingBuy  = showSwing and baseBuy  and bias == 1  and (not swingNeedOTE or inDisc) and scoreBuy  >= math.max(minScore, 65)
+
+// Prefer swing label if both qualify same bar
+printSellSwing = swingSell
+printBuySwing  = swingBuy
+printSellScalp = scalpSell and not swingSell
+printBuyScalp  = scalpBuy  and not swingBuy
+
+var int nScalp = 0
+var int nSwing = 0
+var int winN = 0
+var int lossN = 0
+var int openTrades = 0
+
+var bool  trdOn = false
+var bool  trdLong = false
+var float trdEn = na
+var float trdSL = na
+var float trdTP = na
+var line  enL = na
+var line  slL = na
+var line  tpL = na
+var bool  isSwingTrade = false
+
+f_openTrade(bool isLong, float sweepPx, float rr, bool isSwing) =>
+    float en = close
+    float sl = isLong ? sweepPx - slATRBuff * atr : sweepPx + slATRBuff * atr
+    float risk = math.abs(en - sl)
+    float tp = isLong ? en + rr * risk : en - rr * risk
+    [en, sl, tp, isLong, isSwing]
+
+newSig = false
+sigLong = false
+sigSwing = false
+sigRR = scalpRR
+sigSweep = na
+
+if printSellSwing or printSellScalp
+    sigLong := false
+    sigSwing := printSellSwing
+    sigRR := printSellSwing ? swingRR : scalpRR
+    sigSweep := nz(sweepHi, high)
+    newSig := true
+    txt = (printSellSwing ? "SWING SELL " : "SCALP SELL ") + str.tostring(scoreSell)
+    col = printSellSwing ? cSwingSell : cScalpSell
+    label.new(bar_index, high, txt, style = label.style_label_down, color = col, textcolor = color.white, size = size.normal)
+    if printSellSwing
+        nSwing += 1
+    else
+        nScalp += 1
+    armS := false
+    sweepHi := na
+    alert((printSellSwing ? "QT SWING SELL " : "QT SCALP SELL ") + str.tostring(scoreSell), alert.freq_once_per_bar_close)
+
+if printBuySwing or printBuyScalp
+    sigLong := true
+    sigSwing := printBuySwing
+    sigRR := printBuySwing ? swingRR : scalpRR
+    sigSweep := nz(sweepLo, low)
+    newSig := true
+    txtB = (printBuySwing ? "SWING BUY " : "SCALP BUY ") + str.tostring(scoreBuy)
+    colB = printBuySwing ? cSwingBuy : cScalpBuy
+    label.new(bar_index, low, txtB, style = label.style_label_up, color = colB, textcolor = color.white, size = size.normal)
+    if printBuySwing
+        nSwing += 1
+    else
+        nScalp += 1
+    armL := false
+    sweepLo := na
+    alert((printBuySwing ? "QT SWING BUY " : "QT SCALP BUY ") + str.tostring(scoreBuy), alert.freq_once_per_bar_close)
+
+if newSig and showSLTP
+    [en, sl, tp, isL, isSw] = f_openTrade(sigLong, sigSweep, sigRR, sigSwing)
+    trdOn := true
+    trdLong := isL
+    trdEn := en
+    trdSL := sl
+    trdTP := tp
+    isSwingTrade := isSw
+    line.delete(enL)
+    line.delete(slL)
+    line.delete(tpL)
+    enL := line.new(bar_index, en, bar_index, en, color = color.gray, style = line.style_dotted)
+    slL := line.new(bar_index, sl, bar_index, sl, color = #EF5350, style = line.style_dashed, width = 2)
+    tpL := line.new(bar_index, tp, bar_index, tp, color = #26A69A, style = line.style_dashed, width = 2)
+    openTrades += 1
+
+if trdOn and not newSig
+    line.set_x2(enL, bar_index)
+    line.set_x2(slL, bar_index)
+    line.set_x2(tpL, bar_index)
+    slHit = trdLong ? low <= trdSL : high >= trdSL
+    tpHit = trdLong ? high >= trdTP : low <= trdTP
+    if tpHit
+        winN += 1
+        label.new(bar_index, trdTP, "TP ✓", style = label.style_label_left, color = color.new(#26A69A, 20), textcolor = color.white, size = size.tiny)
+        trdOn := false
+    else if slHit
+        lossN += 1
+        label.new(bar_index, trdSL, "SL ✗", style = label.style_label_left, color = color.new(#EF5350, 20), textcolor = color.white, size = size.tiny)
+        trdOn := false
+
+closedN = winN + lossN
+winRate = closedN > 0 ? math.round(100.0 * winN / closedN) : na
+
+var table dash = na
+if barstate.islast
+    if na(dash)
+        dash := table.new(position.top_right, 2, 7, bgcolor = color.new(#111111, 10), border_width = 1, border_color = color.gray)
+    table.cell(dash, 0, 0, "QT SNIPER v3", text_color = color.white, text_size = size.small)
+    table.cell(dash, 1, 0, timeframe.period, text_color = color.silver, text_size = size.small)
+    table.cell(dash, 0, 1, "HTF Bias", text_color = color.silver, text_size = size.tiny)
+    table.cell(dash, 1, 1, bias == 1 ? "BULL" : bias == -1 ? "BEAR" : "—", text_color = bias == 1 ? #26A69A : bias == -1 ? #EF5350 : color.gray, text_size = size.tiny)
+    table.cell(dash, 0, 2, "Zone", text_color = color.silver, text_size = size.tiny)
+    table.cell(dash, 1, 2, inPrem ? "Premium" : inDisc ? "Discount" : "—", text_color = inPrem ? #EF5350 : #26A69A, text_size = size.tiny)
+    table.cell(dash, 0, 3, "Session", text_color = color.silver, text_size = size.tiny)
+    table.cell(dash, 1, 3, inSession ? "KZ/Macro" : "off", text_color = inSession ? #26A69A : color.gray, text_size = size.tiny)
+    table.cell(dash, 0, 4, "Scalp / Swing", text_color = color.silver, text_size = size.tiny)
+    table.cell(dash, 1, 4, str.tostring(nScalp) + " / " + str.tostring(nSwing), text_color = color.white, text_size = size.tiny)
+    table.cell(dash, 0, 5, "Win rate*", text_color = color.silver, text_size = size.tiny)
+    table.cell(dash, 1, 5, na(winRate) ? "n/a" : str.tostring(winRate) + "% (" + str.tostring(closedN) + ")", text_color = not na(winRate) and winRate >= 60 ? #26A69A : color.orange, text_size = size.tiny)
+    table.cell(dash, 0, 6, "*from SL/TP on chart", text_color = color.gray, text_size = size.tiny)
+    table.cell(dash, 1, 6, "minScore " + str.tostring(minScore), text_color = color.gray, text_size = size.tiny)
+
+alertcondition(printSellScalp or printSellSwing, "QT Sniper SELL", "Sniper sell signal")
+alertcondition(printBuyScalp or printBuySwing, "QT Sniper BUY", "Sniper buy signal")

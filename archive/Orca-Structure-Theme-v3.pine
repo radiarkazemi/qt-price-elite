@@ -1,0 +1,312 @@
+//@version=6
+// ═══════════════════════════════════════════════════════════════════
+//  ORCA STRUCTURE v3 — theme matched to your reference chart
+//    • Red dots = swing highs    Green dots = swing lows
+//    • Labels: Bearish/Bullish Reversal & Continuation
+//    • Red dealing / supply-demand style zone boxes + dashed mid
+//    • ERL liquidity rays labeled "ERL 5" (etc.) on the right
+// ═══════════════════════════════════════════════════════════════════
+indicator("Orca Structure Theme v3", shorttitle="Orca", overlay=true, max_boxes_count=500, max_lines_count=500, max_labels_count=500, max_bars_back=2000)
+
+grpS = "Swings & Labels"
+swingLen     = input.int(4, "Swing strength", minval=2, maxval=20, group=grpS)
+minSwingATR  = input.float(0.55, "Min swing (x ATR)", minval=0.1, step=0.05, group=grpS)
+showDots     = input.bool(true, "Show swing dots", group=grpS)
+showLabels   = input.bool(true, "Show Reversal / Continuation labels", group=grpS)
+dotSizeStr   = input.string("Normal", "Dot size", options=["Tiny","Small","Normal","Large"], group=grpS)
+cHiDot       = input.color(#FF1744, "High dot (red)", group=grpS)
+cLoDot       = input.color(#00E676, "Low dot (green)", group=grpS)
+cLbl         = input.color(color.white, "Label text", group=grpS)
+
+grpZ = "Dealing / Supply Zones (red boxes)"
+showZones    = input.bool(true, "Show zone boxes", group=grpZ)
+zoneTF       = input.timeframe("15", "Zone structure TF", group=grpZ)
+zoneSwing    = input.int(5, "Zone TF swing strength", minval=2, maxval=20, group=grpZ)
+minZoneATR   = input.float(1.0, "Min zone height (x ATR)", minval=0.2, step=0.1, group=grpZ)
+zoneColor    = input.color(color.new(#FF1744, 78), "Zone fill", group=grpZ)
+zoneBorder   = input.color(color.new(#FF1744, 40), "Zone border", group=grpZ)
+showMid      = input.bool(true, "Dashed mid line in zone", group=grpZ)
+maxZones     = input.int(3, "Max zones kept", minval=1, maxval=15, group=grpZ)
+
+grpE = "ERL Liquidity"
+showERL      = input.bool(true, "Show ERL lines", group=grpE)
+erl5         = input.bool(true, "5m", inline="e5", group=grpE)
+cErl5        = input.color(#FF5252, "", inline="e5", group=grpE)
+erl15        = input.bool(true, "15m", inline="e15", group=grpE)
+cErl15       = input.color(#FF8A80, "", inline="e15", group=grpE)
+erl60        = input.bool(true, "1H", inline="e60", group=grpE)
+cErl60       = input.color(#EF9A9A, "", inline="e60", group=grpE)
+erlSwing     = input.int(4, "ERL pivot strength", minval=2, maxval=15, group=grpE)
+erlMinATR    = input.float(0.5, "ERL min swing (x ATR)", minval=0.1, step=0.1, group=grpE)
+erlDedupe    = input.float(0.2, "Merge if within (x ATR)", minval=0.05, step=0.05, group=grpE)
+maxERL       = input.int(18, "Max ERL lines", minval=5, maxval=80, group=grpE)
+mitigateClose = input.bool(true, "Remove ERL on close-through", group=grpE)
+
+atr = ta.atr(14)
+dotSize = dotSizeStr == "Tiny" ? size.tiny : dotSizeStr == "Small" ? size.small : dotSizeStr == "Large" ? size.large : size.normal
+
+// ── Chart swings: dots + structure labels ──────────────────────────
+ph = ta.pivothigh(high, swingLen, swingLen)
+pl = ta.pivotlow(low, swingLen, swingLen)
+
+var float lastH = na
+var float lastL = na
+var int   lastHBar = na
+var int   lastLBar = na
+var int   trend = 0   // 1 up, -1 down
+
+phOK = not na(ph) and (na(lastL) or math.abs(ph - lastL) >= minSwingATR * atr)
+plOK = not na(pl) and (na(lastH) or math.abs(lastH - pl) >= minSwingATR * atr)
+
+if phOK
+    int x = bar_index - swingLen
+    if showDots
+        label.new(x, ph, "", style=label.style_circle, color=cHiDot, size=dotSize)
+    // Reversal vs continuation from prior trend
+    if showLabels
+        string t = trend == 1 ? "Bearish Reversal" : trend == -1 ? "Bearish Continuation" : "Bearish Reversal"
+        label.new(x, ph, t, style=label.style_none, textcolor=cLbl, size=size.tiny)
+    lastH := ph
+    lastHBar := x
+
+if plOK
+    int x2 = bar_index - swingLen
+    if showDots
+        label.new(x2, pl, "", style=label.style_circle, color=cLoDot, size=dotSize)
+    if showLabels
+        string t2 = trend == -1 ? "Bullish Reversal" : trend == 1 ? "Bullish Continuation" : "Bullish Reversal"
+        label.new(x2, pl, t2, style=label.style_none, textcolor=cLbl, size=size.tiny)
+    lastL := pl
+    lastLBar := x2
+
+// Update trend on close break of last swing
+if not na(lastH) and close > lastH
+    trend := 1
+if not na(lastL) and close < lastL
+    trend := -1
+
+// ── Red dealing / supply zones from HTF MSS impulse ────────────────
+var array<box>  zBox = array.new<box>()
+var array<line> zMid = array.new<line>()
+var array<float> zTop = array.new<float>()
+var array<float> zBot = array.new<float>()
+var array<float> zLiq = array.new<float>()
+var array<int>   zDir = array.new<int>()
+var array<bool>  zLive = array.new<bool>()
+var array<int>   zBar = array.new<int>()
+
+f_trim_z() =>
+    if array.size(zDir) > maxZones
+        box.delete(array.shift(zBox))
+        line.delete(array.shift(zMid))
+        array.shift(zTop)
+        array.shift(zBot)
+        array.shift(zLiq)
+        array.shift(zDir)
+        array.shift(zLive)
+        array.shift(zBar)
+
+f_make_zone(_tTime, _bTime, _top, _bot, _dir) =>
+    bool ok = false
+    if not na(_top) and not na(_bot) and _top > _bot and (_top - _bot) >= minZoneATR * atr
+        int x1 = math.min(_tTime, _bTime)
+        float mid = (_top + _bot) / 2.0
+        // Single red zone look (like your reference) — full range box
+        box b = box.new(x1, _top, time, _bot, xloc=xloc.bar_time, bgcolor=showZones ? zoneColor : color.new(color.white, 100), border_color=showZones ? zoneBorder : color.new(color.white, 100), extend=extend.right)
+        line m = line.new(x1, mid, time, mid, xloc=xloc.bar_time, extend=extend.right, color=showMid and showZones ? color.new(#FF1744, 30) : color.new(color.white, 100), style=line.style_dashed, width=1)
+        array.push(zBox, b)
+        array.push(zMid, m)
+        array.push(zTop, _top)
+        array.push(zBot, _bot)
+        array.push(zLiq, _dir == 1 ? _top : _bot)
+        array.push(zDir, _dir)
+        array.push(zLive, true)
+        array.push(zBar, bar_index)
+        f_trim_z()
+        ok := true
+    ok
+
+f_htf_zone() =>
+    int hs = zoneSwing
+    var float hH = na
+    var float hL = na
+    var int   hHT = na
+    var int   hLT = na
+    var int   hHB = na
+    var int   hLB = na
+    var int   brH = na
+    var int   brL = na
+    var int   dir = 0
+    var int   lastBOS = na
+    var float trkHi = na
+    var int   trkHiT = na
+    var float trkLo = na
+    var int   trkLoT = na
+    var int   ev = 0
+
+    hh = ta.pivothigh(high, hs, hs)
+    ll = ta.pivotlow(low, hs, hs)
+    ha = ta.atr(14)
+    if not na(hh) and (na(hL) or na(ha) or math.abs(hh - hL) >= minSwingATR * ha)
+        hH := hh
+        hHB := bar_index - hs
+        hHT := time[hs]
+    if not na(ll) and (na(hH) or na(ha) or math.abs(hH - ll) >= minSwingATR * ha)
+        hL := ll
+        hLB := bar_index - hs
+        hLT := time[hs]
+
+    if lastBOS == 1
+        if na(trkHi) or high > trkHi
+            trkHi := high
+            trkHiT := time
+    if lastBOS == -1
+        if na(trkLo) or low < trkLo
+            trkLo := low
+            trkLoT := time
+
+    bool up = not na(hH) and close > hH and (na(brH) or brH != hHB)
+    bool dn = not na(hL) and close < hL and (na(brL) or brL != hLB)
+    int pre = dir
+    bool mssUp = up and pre == -1
+    bool mssDn = dn and pre == 1
+
+    float oT = na
+    float oB = na
+    int   oD = na
+    int   oTT = na
+    int   oBT = na
+    int   oE = na
+
+    if mssUp and not na(trkLo) and not na(hH) and hH - trkLo >= minZoneATR * nz(ha, atr)
+        oT := hH
+        oB := trkLo
+        oD := 1
+        oTT := hHT
+        oBT := trkLoT
+        ev += 1
+        oE := ev
+    if mssDn and not na(trkHi) and not na(hL) and trkHi - hL >= minZoneATR * nz(ha, atr)
+        oT := trkHi
+        oB := hL
+        oD := -1
+        oTT := trkHiT
+        oBT := hLT
+        ev += 1
+        oE := ev
+
+    if up
+        brH := hHB
+        dir := 1
+        lastBOS := 1
+        if mssUp
+            trkHi := high
+            trkHiT := time
+    if dn
+        brL := hLB
+        dir := -1
+        lastBOS := -1
+        if mssDn
+            trkLo := low
+            trkLoT := time
+
+    [oT, oB, oD, oTT, oBT, oE]
+
+[zT, zB, zD, zTT, zBT, zE] = request.security(syminfo.tickerid, zoneTF, f_htf_zone(), gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_off)
+
+var int lastZE = na
+if not na(zE) and (na(lastZE) or zE != lastZE) and not na(zD)
+    lastZE := zE
+    created = f_make_zone(zTT, zBT, zT, zB, zD)
+
+// Mitigate zones
+if array.size(zDir) > 0
+    for i = array.size(zDir) - 1 to 0
+        if array.get(zLive, i) and array.get(zBar, i) != bar_index
+            int d = array.get(zDir, i)
+            float lvl = array.get(zLiq, i)
+            bool hit = d == 1 ? (mitigateClose ? close >= lvl : high >= lvl) : (mitigateClose ? close <= lvl : low <= lvl)
+            if hit
+                box.set_right(array.get(zBox, i), time)
+                box.set_extend(array.get(zBox, i), extend.none)
+                line.set_x2(array.get(zMid, i), time)
+                line.set_extend(array.get(zMid, i), extend.none)
+                array.set(zLive, i, false)
+
+// ── ERL lines ──────────────────────────────────────────────────────
+f_erl_piv() =>
+    int es = erlSwing
+    phx = ta.pivothigh(high, es, es)
+    plx = ta.pivotlow(low, es, es)
+    a = ta.atr(14)
+    var float pH = na
+    var float pL = na
+    float oH = na
+    float oL = na
+    if not na(phx) and (na(pL) or na(a) or math.abs(phx - pL) >= erlMinATR * a)
+        oH := phx
+        pH := phx
+    if not na(plx) and (na(pH) or na(a) or math.abs(pH - plx) >= erlMinATR * a)
+        oL := plx
+        pL := plx
+    [oH, oL]
+
+[e5h, e5l] = request.security(syminfo.tickerid, "5", f_erl_piv(), gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_off)
+[e15h, e15l] = request.security(syminfo.tickerid, "15", f_erl_piv(), gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_off)
+[e60h, e60l] = request.security(syminfo.tickerid, "60", f_erl_piv(), gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_off)
+
+var array<line>  erlLn = array.new<line>()
+var array<label> erlLb = array.new<label>()
+var array<float> erlPx = array.new<float>()
+var array<bool>  erlHi = array.new<bool>()
+
+f_near(_p) =>
+    bool n = false
+    float tol = erlDedupe * atr
+    if array.size(erlPx) > 0 and not na(_p)
+        for i = 0 to array.size(erlPx) - 1
+            if math.abs(array.get(erlPx, i) - _p) <= tol
+                n := true
+                break
+    n
+
+f_add(_p, _isH, _tag, _c) =>
+    if showERL and not na(_p) and not f_near(_p)
+        bool fresh = na(_p[1]) or _p != _p[1]
+        if fresh
+            line ln = line.new(bar_index - 1, _p, bar_index, _p, extend=extend.right, color=_c, width=1, style=line.style_solid)
+            label lb = label.new(bar_index, _p, "ERL " + _tag, style=label.style_label_left, size=size.tiny, textcolor=_c, color=color.new(color.black, 100))
+            array.push(erlLn, ln)
+            array.push(erlLb, lb)
+            array.push(erlPx, _p)
+            array.push(erlHi, _isH)
+            if array.size(erlPx) > maxERL
+                line.delete(array.shift(erlLn))
+                label.delete(array.shift(erlLb))
+                array.shift(erlPx)
+                array.shift(erlHi)
+
+if erl5
+    f_add(e5h, true, "5", cErl5)
+    f_add(e5l, false, "5", cErl5)
+if erl15
+    f_add(e15h, true, "15", cErl15)
+    f_add(e15l, false, "15", cErl15)
+if erl60
+    f_add(e60h, true, "60", cErl60)
+    f_add(e60l, false, "60", cErl60)
+
+if array.size(erlPx) > 0
+    for i = array.size(erlPx) - 1 to 0
+        float lvl = array.get(erlPx, i)
+        bool isH = array.get(erlHi, i)
+        bool hit = mitigateClose ? (isH ? close >= lvl : close <= lvl) : (isH ? high >= lvl : low <= lvl)
+        if hit
+            line.delete(array.get(erlLn, i))
+            label.delete(array.get(erlLb, i))
+            array.remove(erlLn, i)
+            array.remove(erlLb, i)
+            array.remove(erlPx, i)
+            array.remove(erlHi, i)
+        else
+            label.set_x(array.get(erlLb, i), bar_index)

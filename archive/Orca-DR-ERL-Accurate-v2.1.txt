@@ -1,0 +1,583 @@
+//@version=6
+// ═══════════════════════════════════════════════════════════════════
+//  Orca — Dealing Range & ERL Liquidity  ACCURATE v2.1
+//
+//  Fixes vs original (why your 1m XAU chart was noisy / wrong):
+//    1. Dealing ranges only spawn once per NEW HTF MSS event
+//       (old script could rebuild / spam ranges).
+//    2. Min range height (x ATR) — rejects micro "dealing ranges".
+//    3. Separate HTF swing length (stronger than LTF) for DR structure.
+//    4. MTF ERL uses ATR significance + price-proximity dedupe
+//       (stops 20 near-identical ERL 1 / ERL 5 lines).
+//    5. 1m ERL OFF by default on purpose — on a 1m chart it is noise.
+//    6. Optional close-through mitigation (wick pokes don't kill levels).
+//    7. Cleaner CISD: only on true MSS after an opposite BOS impulse.
+// ═══════════════════════════════════════════════════════════════════
+indicator("Orca — DR & ERL Accurate", shorttitle="Orca+", overlay=true, max_boxes_count=500, max_lines_count=500, max_labels_count=500, max_bars_back=2000)
+
+grpStruct = "Structure (chart TF)"
+swingStrength   = input.int(3, "Swing Strength (Left/Right)", minval=1, maxval=20, group=grpStruct)
+breakType       = input.string("Close (Body)", "Break Confirmation", options=["Wick (High/Low)", "Close (Body)"], group=grpStruct,
+     tooltip = "Close-confirmed is far more accurate on gold 1m. Wick breaks create fake BOS/MSS.")
+showStructLines = input.bool(true, "Show BOS/MSS Lines", group=grpStruct)
+bosColor        = input.color(color.yellow, "BOS Color", group=grpStruct)
+mssColor        = input.color(color.aqua, "MSS Color", group=grpStruct)
+structWidth     = input.int(2, "Line Width", minval=1, maxval=5, group=grpStruct)
+
+grpFilter = "Noise Filter"
+useSwingFilter  = input.bool(true, "Filter Insignificant Swings", group=grpFilter)
+atrLength       = input.int(14, "ATR Length", minval=1, group=grpFilter)
+minSwingATRMult = input.float(0.7, "Min Swing Size (x ATR)", minval=0.1, step=0.1, group=grpFilter)
+
+grpCircle = "Circles"
+showCircles      = input.bool(true, "Show Dealing Range Boundary Circles", group=grpCircle)
+circleSizeStr    = input.string("Normal", "Circle Size", options=["Tiny", "Small", "Normal", "Large", "Huge"], group=grpCircle)
+bullCircleColor  = input.color(color.lime, "Bullish Range Color", group=grpCircle)
+bearCircleColor  = input.color(color.red, "Bearish Range Color", group=grpCircle)
+
+grpDR = "Dealing Range (Premium / Discount)"
+showDealingRange  = input.bool(true, "Show Dealing Range Boxes", group=grpDR)
+drSourceTF        = input.timeframe("15", "Dealing Range Timeframe", group=grpDR,
+     tooltip = "Use 15m (or 60m) when chart is 1m. 5m DR on 1m gold is usually too noisy.")
+htfSwingStrength  = input.int(5, "HTF Swing Strength for DR", minval=2, maxval=30, group=grpDR)
+minRangeATRMult   = input.float(1.2, "Min Dealing Range Height (x ATR)", minval=0.2, step=0.1, group=grpDR,
+     tooltip = "Rejects tiny ranges that are not real dealing ranges.")
+premiumColor      = input.color(color.new(color.red, 55), "Premium Zone Color", group=grpDR)
+discountColor     = input.color(color.new(color.lime, 55), "Discount Zone Color", group=grpDR)
+showEQ            = input.bool(true, "Show 50% Equilibrium Line", group=grpDR)
+eqColor           = input.color(color.new(color.orange, 0), "EQ Line Color", group=grpDR)
+showZoneLabels    = input.bool(true, "Show Premium/Discount Labels", group=grpDR)
+maxDealingRanges  = input.int(2, "Max Dealing Ranges Kept", minval=1, maxval=20, group=grpDR)
+onlyFillCurrent   = input.bool(true, "Fill Only The Current Range", group=grpDR)
+
+grpLQ = "CISD"
+showLiquidityZone = input.bool(true, "Show CISD Line", group=grpLQ)
+liqZoneColor      = input.color(color.fuchsia, "CISD Line Color", group=grpLQ)
+liqZoneStyleStr   = input.string("Dashed", "CISD Line Style", options=["Solid", "Dashed", "Dotted"], group=grpLQ)
+maxCISD           = input.int(3, "Max CISD Levels Kept", minval=1, maxval=20, group=grpLQ)
+
+grpERL = "Multi-Timeframe ERL Liquidity"
+showERL   = input.bool(true, "Show ERL Levels", group=grpERL)
+erl1      = input.bool(false, "1m",  inline="erltf1", group=grpERL)
+erlColor1 = input.color(color.new(color.gray, 20), "", inline="erltf1", group=grpERL)
+erl5      = input.bool(true, "5m",  inline="erltf5", group=grpERL)
+erlColor5 = input.color(color.new(color.orange, 20), "", inline="erltf5", group=grpERL)
+erl15     = input.bool(true, "15m", inline="erltf15", group=grpERL)
+erlColor15= input.color(color.new(color.yellow, 20), "", inline="erltf15", group=grpERL)
+erl60     = input.bool(true, "1H",  inline="erltf60", group=grpERL)
+erlColor60= input.color(color.new(color.aqua, 20), "", inline="erltf60", group=grpERL)
+erl240    = input.bool(false, "4H",  inline="erltf240", group=grpERL)
+erlColor240 = input.color(color.new(color.fuchsia, 20), "", inline="erltf240", group=grpERL)
+erlSwingStrength = input.int(4, "ERL Pivot Strength", minval=2, maxval=20, group=grpERL)
+erlMinATRMult    = input.float(0.6, "ERL Min Swing (x ATR of that TF)", minval=0.1, step=0.1, group=grpERL)
+erlDedupeATR     = input.float(0.25, "Merge ERL if within (x ATR)", minval=0.05, step=0.05, group=grpERL)
+erlMitigateClose = input.bool(true, "Mitigate ERL on CLOSE through (not wick)", group=grpERL)
+maxERL    = input.int(20, "Max Active ERL Levels", minval=5, maxval=150, group=grpERL)
+
+grpText = "Text"
+textSizeStr = input.string("Small", "Label Text Size", options=["Tiny", "Small", "Normal", "Large"], group=grpText)
+
+f_size(_s) =>
+    _s == "Tiny" ? size.tiny : _s == "Small" ? size.small : _s == "Normal" ? size.normal : _s == "Large" ? size.large : size.huge
+
+circleSize = f_size(circleSizeStr)
+textSize   = f_size(textSizeStr)
+liqZoneStyle = liqZoneStyleStr == "Solid" ? line.style_solid : liqZoneStyleStr == "Dashed" ? line.style_dashed : line.style_dotted
+
+useHigh = breakType == "Wick (High/Low)" ? high : close
+useLow  = breakType == "Wick (High/Low)" ? low  : close
+
+left  = swingStrength
+right = swingStrength
+atrVal = ta.atr(atrLength)
+
+// ── Dealing range storage ──────────────────────────────────────────
+var array<box>   drPremBox    = array.new<box>()
+var array<box>   drDiscBox    = array.new<box>()
+var array<line>  drEqLine     = array.new<line>()
+var array<label> drPremLabel  = array.new<label>()
+var array<label> drDiscLabel  = array.new<label>()
+var array<float> drLiqPrice   = array.new<float>()
+var array<float> drTop        = array.new<float>()
+var array<float> drBot        = array.new<float>()
+var array<int>   drDir        = array.new<int>()
+var array<bool>  drLive       = array.new<bool>()
+var array<int>   drCreatedBar = array.new<int>()
+
+// Exported for other scripts / table
+var float activeDRTop = na
+var float activeDRBot = na
+var float activeDREQ  = na
+var int   activeDRDir = 0
+
+f_trim_dr() =>
+    if array.size(drDir) > maxDealingRanges
+        box.delete(array.shift(drPremBox))
+        box.delete(array.shift(drDiscBox))
+        line.delete(array.shift(drEqLine))
+        label.delete(array.shift(drPremLabel))
+        label.delete(array.shift(drDiscLabel))
+        array.shift(drLiqPrice)
+        array.shift(drTop)
+        array.shift(drBot)
+        array.shift(drDir)
+        array.shift(drLive)
+        array.shift(drCreatedBar)
+
+f_strip_fill(_i) =>
+    box.set_bgcolor(array.get(drPremBox, _i), color.new(color.white, 100))
+    box.set_bgcolor(array.get(drDiscBox, _i), color.new(color.white, 100))
+
+f_find_bar_offset(_price, _isHigh) =>
+    int foundOffset = na
+    if not na(_price)
+        for i = 0 to 1999
+            if _isHigh ? (high[i] == _price) : (low[i] == _price)
+                foundOffset := i
+                break
+    foundOffset
+
+f_new_box(_topTime, _botTime, _top, _bot, _dir) =>
+    float height = _top - _bot
+    bool sizeOK = not na(atrVal) and height >= minRangeATRMult * atrVal
+    bool created = false
+    float eqOut = na
+    if sizeOK and _top > _bot
+        int x1 = math.min(_topTime, _botTime)
+        float eq = (_top + _bot) / 2.0
+        eqOut := eq
+        color premCol = showDealingRange ? premiumColor : color.new(color.white, 100)
+        color discCol = showDealingRange ? discountColor : color.new(color.white, 100)
+        color premBorder = showDealingRange ? color.new(color.red, 40) : color.new(color.white, 100)
+        color discBorder = showDealingRange ? color.new(color.lime, 40) : color.new(color.white, 100)
+        box premBox = box.new(x1, _top, time, eq, xloc=xloc.bar_time, border_color=premBorder, bgcolor=premCol, extend=extend.right)
+        box discBox = box.new(x1, eq, time, _bot, xloc=xloc.bar_time, border_color=discBorder, bgcolor=discCol, extend=extend.right)
+
+        if showCircles
+            color rangeCircleCol = _dir == 1 ? bullCircleColor : bearCircleColor
+            int topOffset = f_find_bar_offset(_top, true)
+            int botOffset = f_find_bar_offset(_bot, false)
+            if not na(topOffset)
+                label.new(bar_index - topOffset, _top, "", style=label.style_circle, size=circleSize, color=color.new(rangeCircleCol, 0))
+            else
+                label.new(_topTime, _top, "", xloc=xloc.bar_time, style=label.style_circle, size=circleSize, color=color.new(rangeCircleCol, 0))
+            if not na(botOffset)
+                label.new(bar_index - botOffset, _bot, "", style=label.style_circle, size=circleSize, color=color.new(rangeCircleCol, 0))
+            else
+                label.new(_botTime, _bot, "", xloc=xloc.bar_time, style=label.style_circle, size=circleSize, color=color.new(rangeCircleCol, 0))
+
+        if onlyFillCurrent
+            int nPrev = array.size(drDir)
+            if nPrev > 0
+                for i = 0 to nPrev - 1
+                    f_strip_fill(i)
+
+        int stagger = array.size(drDir) % 3
+        float staggerDY = na(atrVal) ? 0.0 : atrVal * 0.35 * stagger
+        color eqCol = (showEQ and showDealingRange) ? eqColor : color.new(color.white, 100)
+        line eqLine = line.new(x1, eq, time, eq, xloc=xloc.bar_time, extend=extend.right, color=eqCol, width=1, style=line.style_dotted)
+        color premTxtCol = (showZoneLabels and showDealingRange) ? color.new(color.red, 20) : color.new(color.white, 100)
+        color discTxtCol = (showZoneLabels and showDealingRange) ? color.new(color.lime, 20) : color.new(color.white, 100)
+        label premLbl = label.new(x1, _top + staggerDY, "Premium", xloc=xloc.bar_time, style=label.style_label_down, size=size.tiny, textcolor=premTxtCol, color=color.new(color.black, 100))
+        label discLbl = label.new(x1, _bot - staggerDY, "Discount", xloc=xloc.bar_time, style=label.style_label_up, size=size.tiny, textcolor=discTxtCol, color=color.new(color.black, 100))
+
+        float liqPrice = _dir == 1 ? _top : _bot
+        array.push(drPremBox, premBox)
+        array.push(drDiscBox, discBox)
+        array.push(drEqLine, eqLine)
+        array.push(drPremLabel, premLbl)
+        array.push(drDiscLabel, discLbl)
+        array.push(drLiqPrice, liqPrice)
+        array.push(drTop, _top)
+        array.push(drBot, _bot)
+        array.push(drDir, _dir)
+        array.push(drLive, true)
+        array.push(drCreatedBar, bar_index)
+        f_trim_dr()
+        created := true
+    [created, eqOut]
+
+// ── CISD storage ───────────────────────────────────────────────────
+var array<line>  cisdLine       = array.new<line>()
+var array<label> cisdLabel      = array.new<label>()
+var array<float> cisdPrice      = array.new<float>()
+var array<int>   cisdDir        = array.new<int>()
+var array<bool>  cisdLive       = array.new<bool>()
+var array<int>   cisdCreatedBar = array.new<int>()
+
+f_trim_cisd() =>
+    if array.size(cisdDir) > maxCISD
+        line.delete(array.shift(cisdLine))
+        label.delete(array.shift(cisdLabel))
+        array.shift(cisdPrice)
+        array.shift(cisdDir)
+        array.shift(cisdLive)
+        array.shift(cisdCreatedBar)
+
+f_new_cisd(_x1, _price, _dir) =>
+    color liqCol = showLiquidityZone ? liqZoneColor : color.new(color.white, 100)
+    line liqLine = line.new(_x1, _price, bar_index, _price, xloc=xloc.bar_index, extend=extend.right, color=liqCol, width=2, style=liqZoneStyle)
+    string liqTxt = _dir == 1 ? "CISD (Bullish)" : "CISD (Bearish)"
+    label liqLabel = label.new(bar_index, _price, showLiquidityZone ? liqTxt : "", style=label.style_label_left, size=textSize, textcolor=liqCol, color=color.new(color.black, 100))
+    array.push(cisdLine, liqLine)
+    array.push(cisdLabel, liqLabel)
+    array.push(cisdPrice, _price)
+    array.push(cisdDir, _dir)
+    array.push(cisdLive, true)
+    array.push(cisdCreatedBar, bar_index)
+    f_trim_cisd()
+
+// ── Chart TF structure ─────────────────────────────────────────────
+ph = ta.pivothigh(high, left, right)
+pl = ta.pivotlow(low, left, right)
+
+var float lastSH = na
+var float lastSL = na
+var int   lastSHBar = na
+var int   lastSLBar = na
+
+bool phSignificant = not na(ph) and (not useSwingFilter or na(lastSL) or na(atrVal) or math.abs(ph - lastSL) >= minSwingATRMult * atrVal)
+bool plSignificant = not na(pl) and (not useSwingFilter or na(lastSH) or na(atrVal) or math.abs(lastSH - pl) >= minSwingATRMult * atrVal)
+
+if phSignificant
+    lastSH := ph
+    lastSHBar := bar_index - right
+if plSignificant
+    lastSL := pl
+    lastSLBar := bar_index - right
+
+var int brokenSHBar   = na
+var int brokenSLBar   = na
+var int structureDir  = 0
+var int lastBOSDir    = na
+
+int preStructure = structureDir
+int preBOSDir    = lastBOSDir
+
+var float trkHigh    = na
+var int   trkHighBar = na
+var float trkLow     = na
+var int   trkLowBar  = na
+
+if preBOSDir == 1
+    if na(trkHigh) or high > trkHigh
+        trkHigh := high
+        trkHighBar := bar_index
+if preBOSDir == -1
+    if na(trkLow) or low < trkLow
+        trkLow := low
+        trkLowBar := bar_index
+
+bool bullBOS = not na(lastSH) and useHigh > lastSH and (na(brokenSHBar) or brokenSHBar != lastSHBar)
+bool bearBOS = not na(lastSL) and useLow  < lastSL and (na(brokenSLBar) or brokenSLBar != lastSLBar)
+bool mssPlus  = bullBOS and preStructure == -1
+bool mssMinus = bearBOS and preStructure ==  1
+
+if mssPlus and preBOSDir == -1 and not na(trkLow)
+    if not na(lastSH)
+        f_new_cisd(trkLowBar, lastSH, 1)
+    trkLow := na
+    trkLowBar := na
+
+if mssMinus and preBOSDir == 1 and not na(trkHigh)
+    if not na(lastSL)
+        f_new_cisd(trkHighBar, lastSL, -1)
+    trkHigh := na
+    trkHighBar := na
+
+if bullBOS
+    bool isMSS = mssPlus
+    color col = isMSS ? mssColor : bosColor
+    if showStructLines
+        line.new(lastSHBar, lastSH, bar_index, lastSH, xloc=xloc.bar_index, extend=extend.none, color=col, width=structWidth, style=isMSS ? line.style_dashed : line.style_dotted)
+        label.new(int(math.round((lastSHBar + bar_index) / 2.0)), lastSH, isMSS ? "MSS +" : "BOS +", style=label.style_label_down, size=textSize, textcolor=col, color=color.new(color.black, 100))
+    brokenSHBar := lastSHBar
+    structureDir := 1
+    lastBOSDir := 1
+    if mssPlus
+        trkHigh := high
+        trkHighBar := bar_index
+
+if bearBOS
+    bool isMSS = mssMinus
+    color col2 = isMSS ? mssColor : bosColor
+    if showStructLines
+        line.new(lastSLBar, lastSL, bar_index, lastSL, xloc=xloc.bar_index, extend=extend.none, color=col2, width=structWidth, style=isMSS ? line.style_dashed : line.style_dotted)
+        label.new(int(math.round((lastSLBar + bar_index) / 2.0)), lastSL, isMSS ? "MSS -" : "BOS -", style=label.style_label_up, size=textSize, textcolor=col2, color=color.new(color.black, 100))
+    brokenSLBar := lastSLBar
+    structureDir := -1
+    lastBOSDir := -1
+    if mssMinus
+        trkLow := low
+        trkLowBar := bar_index
+
+// Mitigate dealing ranges
+int nDR = array.size(drDir)
+if nDR > 0
+    for i = nDR - 1 to 0
+        if array.get(drLive, i) and array.get(drCreatedBar, i) != bar_index
+            int   d   = array.get(drDir, i)
+            float lvl = array.get(drLiqPrice, i)
+            bool  hit = d == 1 ? (erlMitigateClose ? close >= lvl : high >= lvl) : (erlMitigateClose ? close <= lvl : low <= lvl)
+            if hit
+                box.set_right(array.get(drPremBox, i), time)
+                box.set_extend(array.get(drPremBox, i), extend.none)
+                box.set_right(array.get(drDiscBox, i), time)
+                box.set_extend(array.get(drDiscBox, i), extend.none)
+                line.set_x2(array.get(drEqLine, i), time)
+                line.set_extend(array.get(drEqLine, i), extend.none)
+                if onlyFillCurrent
+                    f_strip_fill(i)
+                array.set(drLive, i, false)
+                if i == array.size(drDir) - 1
+                    activeDRDir := 0
+
+int nCISD = array.size(cisdDir)
+if nCISD > 0
+    for i = nCISD - 1 to 0
+        if array.get(cisdLive, i) and array.get(cisdCreatedBar, i) != bar_index
+            int   cd  = array.get(cisdDir, i)
+            float lvl = array.get(cisdPrice, i)
+            bool  hit = cd == 1 ? (erlMitigateClose ? close >= lvl : high >= lvl) : (erlMitigateClose ? close <= lvl : low <= lvl)
+            if hit
+                line.set_x2(array.get(cisdLine, i), bar_index)
+                line.set_extend(array.get(cisdLine, i), extend.none)
+                array.set(cisdLive, i, false)
+
+// ── HTF dealing range detector (accuracy-focused) ──────────────────
+f_htf_dealing_range() =>
+    int hs = htfSwingStrength
+    var float h_lastSH = na
+    var float h_lastSL = na
+    var int   h_lastSHBar = na
+    var int   h_lastSLBar = na
+    var int   h_lastSHTime = na
+    var int   h_lastSLTime = na
+    var int   h_brokenSHBar = na
+    var int   h_brokenSLBar = na
+    var int   h_structureDir = 0
+    var int   h_lastBOSDir = na
+    var float h_trkHigh = na
+    var int   h_trkHighTime = na
+    var float h_trkLow = na
+    var int   h_trkLowTime = na
+    var int   h_eventId = 0
+
+    hph = ta.pivothigh(high, hs, hs)
+    hpl = ta.pivotlow(low, hs, hs)
+    h_atr = ta.atr(atrLength)
+
+    bool hPhSignificant = not na(hph) and (not useSwingFilter or na(h_lastSL) or na(h_atr) or math.abs(hph - h_lastSL) >= minSwingATRMult * h_atr)
+    bool hPlSignificant = not na(hpl) and (not useSwingFilter or na(h_lastSH) or na(h_atr) or math.abs(h_lastSH - hpl) >= minSwingATRMult * h_atr)
+
+    if hPhSignificant
+        h_lastSH := hph
+        h_lastSHBar := bar_index - hs
+        h_lastSHTime := time[hs]
+    if hPlSignificant
+        h_lastSL := hpl
+        h_lastSLBar := bar_index - hs
+        h_lastSLTime := time[hs]
+
+    if h_lastBOSDir == 1
+        if na(h_trkHigh) or high > h_trkHigh
+            h_trkHigh := high
+            h_trkHighTime := time
+    if h_lastBOSDir == -1
+        if na(h_trkLow) or low < h_trkLow
+            h_trkLow := low
+            h_trkLowTime := time
+
+    // Close-only breaks on HTF — mandatory for stable ranges
+    bool hBullBOS = not na(h_lastSH) and close > h_lastSH and (na(h_brokenSHBar) or h_brokenSHBar != h_lastSHBar)
+    bool hBearBOS = not na(h_lastSL) and close < h_lastSL and (na(h_brokenSLBar) or h_brokenSLBar != h_lastSLBar)
+    int hPreStruct = h_structureDir
+    bool hMssPlus  = hBullBOS and hPreStruct == -1
+    bool hMssMinus = hBearBOS and hPreStruct ==  1
+
+    float outTop     = na
+    float outBot     = na
+    int   outDir     = na
+    int   outTopTime = na
+    int   outBotTime = na
+    int   outEvent   = na
+
+    // Bullish MSS: dealing range = swing low (discount origin) → broken high
+    if hMssPlus and not na(h_trkLow) and not na(h_lastSH) and h_lastSH > h_trkLow
+        float hgt = h_lastSH - h_trkLow
+        if na(h_atr) or hgt >= minRangeATRMult * h_atr
+            outTop     := h_lastSH
+            outBot     := h_trkLow
+            outDir     := 1
+            outTopTime := h_lastSHTime
+            outBotTime := h_trkLowTime
+            h_eventId += 1
+            outEvent := h_eventId
+
+    // Bearish MSS: dealing range = swing high (premium origin) → broken low
+    if hMssMinus and not na(h_trkHigh) and not na(h_lastSL) and h_trkHigh > h_lastSL
+        float hgt2 = h_trkHigh - h_lastSL
+        if na(h_atr) or hgt2 >= minRangeATRMult * h_atr
+            outTop     := h_trkHigh
+            outBot     := h_lastSL
+            outDir     := -1
+            outTopTime := h_trkHighTime
+            outBotTime := h_lastSLTime
+            h_eventId += 1
+            outEvent := h_eventId
+
+    if hBullBOS
+        h_brokenSHBar := h_lastSHBar
+        h_structureDir := 1
+        h_lastBOSDir := 1
+        if hMssPlus
+            h_trkHigh := high
+            h_trkHighTime := time
+    if hBearBOS
+        h_brokenSLBar := h_lastSLBar
+        h_structureDir := -1
+        h_lastBOSDir := -1
+        if hMssMinus
+            h_trkLow := low
+            h_trkLowTime := time
+
+    [outTop, outBot, outDir, outTopTime, outBotTime, outEvent]
+
+[htfDRTop, htfDRBot, htfDRDir, htfDRTopTime, htfDRBotTime, htfDREvent] = request.security(syminfo.tickerid, drSourceTF, f_htf_dealing_range(), gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_off)
+
+// Fire ONLY on a new event id (prevents duplicate / sticky ranges)
+var int lastDREvent = na
+bool newDR = not na(htfDREvent) and (na(lastDREvent) or htfDREvent != lastDREvent) and not na(htfDRDir)
+if newDR
+    lastDREvent := htfDREvent
+    [drCreated, drEqNew] = f_new_box(htfDRTopTime, htfDRBotTime, htfDRTop, htfDRBot, htfDRDir)
+    if drCreated
+        activeDRTop := htfDRTop
+        activeDRBot := htfDRBot
+        activeDREQ := drEqNew
+        activeDRDir := htfDRDir
+
+// Keep active EQ updated from newest live range
+if array.size(drDir) > 0
+    int lastI = array.size(drDir) - 1
+    if array.get(drLive, lastI)
+        activeDRTop := array.get(drTop, lastI)
+        activeDRBot := array.get(drBot, lastI)
+        activeDREQ := (activeDRTop + activeDRBot) / 2.0
+        activeDRDir := array.get(drDir, lastI)
+
+inPremium  = not na(activeDREQ) and close > activeDREQ
+inDiscount = not na(activeDREQ) and close < activeDREQ
+
+// ── MTF ERL with significance + dedupe ─────────────────────────────
+f_htf_erl_pivot() =>
+    int es = erlSwingStrength
+    phh = ta.pivothigh(high, es, es)
+    pll = ta.pivotlow(low, es, es)
+    a = ta.atr(atrLength)
+    var float prevPH = na
+    var float prevPL = na
+    float outPH = na
+    float outPL = na
+    if not na(phh)
+        bool ok = na(prevPL) or na(a) or math.abs(phh - prevPL) >= erlMinATRMult * a
+        if ok
+            outPH := phh
+            prevPH := phh
+    if not na(pll)
+        bool ok2 = na(prevPH) or na(a) or math.abs(prevPH - pll) >= erlMinATRMult * a
+        if ok2
+            outPL := pll
+            prevPL := pll
+    [outPH, outPL, a]
+
+[ph1, pl1, a1]     = request.security(syminfo.tickerid, "1",   f_htf_erl_pivot(), gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_off)
+[ph5, pl5, a5]     = request.security(syminfo.tickerid, "5",   f_htf_erl_pivot(), gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_off)
+[ph15, pl15, a15]  = request.security(syminfo.tickerid, "15",  f_htf_erl_pivot(), gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_off)
+[ph60, pl60, a60]  = request.security(syminfo.tickerid, "60",  f_htf_erl_pivot(), gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_off)
+[ph240, pl240, a240] = request.security(syminfo.tickerid, "240", f_htf_erl_pivot(), gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_off)
+
+var array<line>  erlLine   = array.new<line>()
+var array<label> erlLabel  = array.new<label>()
+var array<float> erlPrice  = array.new<float>()
+var array<bool>  erlIsHigh = array.new<bool>()
+
+f_trim_erl() =>
+    if array.size(erlPrice) > maxERL
+        line.delete(array.shift(erlLine))
+        label.delete(array.shift(erlLabel))
+        array.shift(erlPrice)
+        array.shift(erlIsHigh)
+
+f_near_existing(_price) =>
+    bool near = false
+    float tol = erlDedupeATR * atrVal
+    if array.size(erlPrice) > 0 and not na(_price) and not na(tol)
+        for i = 0 to array.size(erlPrice) - 1
+            if math.abs(array.get(erlPrice, i) - _price) <= tol
+                near := true
+                break
+    near
+
+f_add_erl(_price, _isHigh, _tfLabel, _col) =>
+    if showERL and not na(_price) and not f_near_existing(_price)
+        // Fresh pivot print only (value newly appeared or changed)
+        bool fresh = na(_price[1]) or _price != _price[1]
+        if fresh
+            line ln = line.new(bar_index - 1, _price, bar_index, _price, xloc=xloc.bar_index, extend=extend.right, color=_col, width=1, style=line.style_dashed)
+            label lb = label.new(bar_index, _price, "ERL " + _tfLabel, style=label.style_label_left, size=textSize, textcolor=_col, color=color.new(color.black, 100))
+            array.push(erlLine, ln)
+            array.push(erlLabel, lb)
+            array.push(erlPrice, _price)
+            array.push(erlIsHigh, _isHigh)
+            f_trim_erl()
+
+if erl1
+    f_add_erl(ph1, true, "1", erlColor1)
+    f_add_erl(pl1, false, "1", erlColor1)
+if erl5
+    f_add_erl(ph5, true, "5", erlColor5)
+    f_add_erl(pl5, false, "5", erlColor5)
+if erl15
+    f_add_erl(ph15, true, "15", erlColor15)
+    f_add_erl(pl15, false, "15", erlColor15)
+if erl60
+    f_add_erl(ph60, true, "60", erlColor60)
+    f_add_erl(pl60, false, "60", erlColor60)
+if erl240
+    f_add_erl(ph240, true, "240", erlColor240)
+    f_add_erl(pl240, false, "240", erlColor240)
+
+int nERL = array.size(erlPrice)
+if nERL > 0
+    for i = nERL - 1 to 0
+        float lvl = array.get(erlPrice, i)
+        bool  isH = array.get(erlIsHigh, i)
+        bool  hit = erlMitigateClose ? (isH ? close >= lvl : close <= lvl) : (isH ? high >= lvl : low <= lvl)
+        if hit
+            line.delete(array.get(erlLine, i))
+            label.delete(array.get(erlLabel, i))
+            array.remove(erlLine, i)
+            array.remove(erlLabel, i)
+            array.remove(erlPrice, i)
+            array.remove(erlIsHigh, i)
+        else
+            label.set_x(array.get(erlLabel, i), bar_index)
+
+// ── Compact status ─────────────────────────────────────────────────
+var table st = na
+if barstate.islast
+    if na(st)
+        st := table.new(position.bottom_left, 2, 4, bgcolor=color.new(#0B1220, 12), border_width=1, border_color=color.gray)
+    table.cell(st, 0, 0, "ORCA+", text_color=color.white, text_size=size.small)
+    table.cell(st, 1, 0, drSourceTF + " DR", text_color=color.orange, text_size=size.small)
+    table.cell(st, 0, 1, "Zone", text_color=color.silver, text_size=size.tiny)
+    table.cell(st, 1, 1, na(activeDREQ) ? "—" : inPremium ? "PREMIUM" : inDiscount ? "DISCOUNT" : "EQ", text_color=inPremium ? color.red : inDiscount ? color.lime : color.gray, text_size=size.tiny)
+    table.cell(st, 0, 2, "DR Dir", text_color=color.silver, text_size=size.tiny)
+    table.cell(st, 1, 2, activeDRDir == 1 ? "Bull range" : activeDRDir == -1 ? "Bear range" : "—", text_color=activeDRDir == 1 ? color.lime : activeDRDir == -1 ? color.red : color.gray, text_size=size.tiny)
+    table.cell(st, 0, 3, "ERLs", text_color=color.silver, text_size=size.tiny)
+    table.cell(st, 1, 3, str.tostring(array.size(erlPrice)), text_color=color.white, text_size=size.tiny)
+
+plot(activeDREQ, "Active DR EQ", color=color.new(color.orange, 100), display=display.none)
+plot(activeDRTop, "Active DR Top", color=color.new(color.red, 100), display=display.none)
+plot(activeDRBot, "Active DR Bot", color=color.new(color.lime, 100), display=display.none)

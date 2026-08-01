@@ -1,0 +1,543 @@
+//@version=6
+// ═══════════════════════════════════════════════════════════════════
+//  QT Price PRO v2.4 — ADVANCED STRENGTH ENGINE
+//
+//  From your charts:
+//    • 15m ~64% WR  → keep firing, mark the best ones
+//    • 1m  ~43% WR  → same engine, denser noise → stronger tier matters
+//
+//  Architecture:
+//    Core          — frozen MSS after ERL sweep (v2.2 fix)
+//    Trend Guard   — no fade into active impulse (v2.3)
+//    Strength Eng  — NEW multi-factor score → NORMAL / STRONG / ELITE
+//
+//  Display modes:
+//    All signals     — every valid gate print (max count)
+//    All + dim weak  — weak faded, STRONG/ELITE bright (recommended)
+//    Strong+ only    — only STRONG/ELITE (highest quality)
+// ═══════════════════════════════════════════════════════════════════
+indicator("QT Price PRO v2.4 Strength", "QT-PRO5", overlay=true, max_lines_count=500, max_labels_count=500)
+
+// ── Core ───────────────────────────────────────────────────────────
+grp = "Core"
+pivLen   = input.int(5, "Pivot length", minval=2, maxval=20, group=grp)
+maxKeep  = input.int(15, "ERL levels per side", minval=3, maxval=40, group=grp)
+mssWait  = input.int(35, "Max bars sweep→MSS", minval=5, maxval=100, group=grp)
+minSwing = input.float(0.30, "Min swing (x ATR)", minval=0.05, step=0.05, group=grp)
+dispMin  = input.float(0.15, "Min MSS body (x ATR) 0=off", minval=0.0, step=0.05, group=grp)
+autoCD   = input.bool(true, "Auto cooldown by chart TF", group=grp)
+cooldown = input.int(5, "Manual cooldown bars", minval=0, maxval=40, group=grp)
+cERL = input.color(#C67E2D, "ERL", group=grp)
+cBuy = input.color(#1E6BD6, "BUY", group=grp)
+cSell = input.color(#E23A44, "SELL", group=grp)
+cStrong = input.color(#FFD54F, "STRONG accent", group=grp)
+
+grpD = "Display"
+dispMode = input.string("All + dim weak", "Signal display", options=["All signals", "All + dim weak", "Strong+ only"], group=grpD)
+showGhost = input.bool(true, "Ghost impulse-blocked fades", group=grpD)
+showERLlbl = input.bool(false, "Label every ERL", group=grpD)
+showGuides = input.bool(true, "Dotted frozen MSS guide", group=grpD)
+
+grpG = "Trend Guard"
+useImpulseGuard = input.bool(true, "Block fade into active impulse", group=grpG)
+impulseBars = input.int(12, "Impulse lookback", minval=5, maxval=50, group=grpG)
+impulseATR  = input.float(0.55, "Impulse strength (x ATR)", minval=0.2, step=0.05, group=grpG)
+useStructTrend = input.bool(true, "Use chart structure trend in score", group=grpG)
+
+grpS = "Strength score factors (0–100)"
+wStruct = input.int(14, "Weight: structure trend align", group=grpS)
+wHTF    = input.int(14, "Weight: HTF BOS align", group=grpS)
+wMTF    = input.int(14, "Weight: MTF votes", group=grpS)
+wDisp   = input.int(12, "Weight: MSS displacement", group=grpS)
+wSweep  = input.int(10, "Weight: sweep depth", group=grpS)
+wRecl   = input.int(8,  "Weight: reclaim quality", group=grpS)
+wOTE    = input.int(8,  "Weight: premium/discount", group=grpS)
+wSession= input.int(6,  "Weight: killzone/session", group=grpS)
+wVol    = input.int(6,  "Weight: volume expansion", group=grpS)
+wBody   = input.int(4,  "Weight: clean MSS candle", group=grpS)
+wCool   = input.int(4,  "Weight: impulse cool-down", group=grpS)
+
+strongScore = input.int(72, "STRONG min score", minval=50, maxval=100, group=grpS)
+eliteScore  = input.int(85, "ELITE min score", minval=60, maxval=100, group=grpS)
+strongMTF   = input.int(3, "STRONG min MTF votes", minval=1, maxval=5, group=grpS)
+normalScore = input.int(40, "NORMAL min score to print", minval=0, maxval=100, group=grpS)
+needStructForStrong = input.bool(true, "STRONG must match structure trend", group=grpS)
+needSessionStrong = input.bool(false, "STRONG only in killzone", group=grpS)
+
+grpF = "Optional hard filters"
+useMTFFilter = input.bool(false, "Hard MTF vote filter", group=grpF)
+mtfNeed = input.int(2, "Hard MTF votes needed", minval=1, maxval=5, group=grpF)
+blockOppHTF = input.bool(false, "Hard block against HTF", group=grpF)
+slLockBars = input.int(3, "Cooldown cooldown after SL (bars)", minval=0, maxval=30, group=grpF)
+
+htfTF = input.timeframe("15", "HTF bias TF")
+htfPiv = input.int(4, "HTF pivot", minval=2, maxval=12)
+mtf1 = input.timeframe("5", "MTF1")
+mtf2 = input.timeframe("15", "MTF2")
+mtf3 = input.timeframe("60", "MTF3")
+mtf4 = input.timeframe("240", "MTF4")
+tz = input.string("America/New_York", "Timezone")
+
+grpT = "SL / TP"
+showSLTP = input.bool(true, "Show SL/TP", group=grpT)
+slBuff = input.float(0.25, "SL buffer (x ATR)", minval=0.0, step=0.05, group=grpT)
+rrNormal = input.float(1.2, "TP R:R NORMAL", minval=1.0, step=0.1, group=grpT)
+rrStrong = input.float(1.5, "TP R:R STRONG/ELITE", minval=1.0, step=0.1, group=grpT)
+
+atr = ta.atr(14)
+volSma = ta.sma(volume, 20)
+cdBars = autoCD ? (timeframe.isintraday ? (timeframe.multiplier <= 1 ? 8 : timeframe.multiplier <= 5 ? 5 : 3) : 2) : cooldown
+
+// Sessions
+inKZ = not na(time(timeframe.period, "1800-0000:1234567", tz)) or not na(time(timeframe.period, "0100-0500:23456", tz)) or not na(time(timeframe.period, "0700-1300:23456", tz)) or not na(time(timeframe.period, "1300-1600:23456", tz))
+inMacro = not na(time(timeframe.period, "0230-0300:23456", tz)) or not na(time(timeframe.period, "0400-0430:23456", tz)) or not na(time(timeframe.period, "0850-0910:23456", tz)) or not na(time(timeframe.period, "0950-1010:23456", tz))
+inSession = inKZ or inMacro
+
+// Impulse
+netMove = close - close[impulseBars]
+upPush = netMove > impulseATR * atr or close > ta.highest(close, impulseBars)[1]
+downPush = netMove < -impulseATR * atr or close < ta.lowest(close, impulseBars)[1]
+sellIntoPump = useImpulseGuard and upPush
+buyIntoDump = useImpulseGuard and downPush
+// Cool-down: impulse recently ended (good for continuation entries)
+wasUp = (close[3] - close[impulseBars+3]) > impulseATR * atr
+wasDn = (close[impulseBars+3] - close[3]) > impulseATR * atr
+coolForSell = wasUp and not upPush   // dump after pump — good sell context
+coolForBuy  = wasDn and not downPush
+
+f_bias() =>
+    var int st = 0
+    var float lh = na
+    var float ll = na
+    float pH = ta.pivothigh(high, htfPiv, htfPiv)
+    float pL = ta.pivotlow(low, htfPiv, htfPiv)
+    if not na(pH)
+        lh := pH
+    if not na(pL)
+        ll := pL
+    if not na(lh) and ta.crossover(close, lh)
+        st := 1
+    if not na(ll) and ta.crossunder(close, ll)
+        st := -1
+    st
+
+htf = request.security(syminfo.tickerid, htfTF, f_bias(), lookahead=barmerge.lookahead_off)
+t0 = f_bias()
+t1 = request.security(syminfo.tickerid, mtf1, f_bias(), lookahead=barmerge.lookahead_off)
+t2 = request.security(syminfo.tickerid, mtf2, f_bias(), lookahead=barmerge.lookahead_off)
+t3 = request.security(syminfo.tickerid, mtf3, f_bias(), lookahead=barmerge.lookahead_off)
+t4 = request.security(syminfo.tickerid, mtf4, f_bias(), lookahead=barmerge.lookahead_off)
+bullV = (t0==1?1:0)+(t1==1?1:0)+(t2==1?1:0)+(t3==1?1:0)+(t4==1?1:0)
+bearV = (t0==-1?1:0)+(t1==-1?1:0)+(t2==-1?1:0)+(t3==-1?1:0)+(t4==-1?1:0)
+
+var array<float> hPx = array.new<float>()
+var array<line> hLn = array.new<line>()
+var array<float> lPx = array.new<float>()
+var array<line> lLn = array.new<line>()
+ph = ta.pivothigh(high, pivLen, pivLen)
+pl = ta.pivotlow(low, pivLen, pivLen)
+var float lastH = na
+var float lastL = na
+var float impH = na
+var float impL = na
+var int structTrend = 0
+
+phOK = not na(ph) and (na(lastL) or math.abs(ph-lastL) >= minSwing*atr)
+plOK = not na(pl) and (na(lastH) or math.abs(lastH-pl) >= minSwing*atr)
+
+if phOK
+    lastH := ph
+    if not na(lastL)
+        impH := ph
+        impL := lastL
+    array.push(hPx, ph)
+    array.push(hLn, line.new(bar_index-pivLen, ph, bar_index, ph, extend=extend.right, color=cERL, width=1))
+    if showERLlbl
+        label.new(bar_index, ph, "ERL", style=label.style_none, textcolor=cERL, size=size.tiny)
+    if array.size(hPx) > maxKeep
+        array.shift(hPx)
+        line.delete(array.shift(hLn))
+
+if plOK
+    lastL := pl
+    if not na(lastH)
+        impH := lastH
+        impL := pl
+    array.push(lPx, pl)
+    array.push(lLn, line.new(bar_index-pivLen, pl, bar_index, pl, extend=extend.right, color=cERL, width=1))
+    if showERLlbl
+        label.new(bar_index, pl, "ERL", style=label.style_none, textcolor=cERL, size=size.tiny)
+    if array.size(lPx) > maxKeep
+        array.shift(lPx)
+        line.delete(array.shift(lLn))
+
+if not na(lastH) and ta.crossover(close, lastH)
+    structTrend := 1
+if not na(lastL) and ta.crossunder(close, lastL)
+    structTrend := -1
+
+mid = not na(impH) and not na(impL) and impH > impL ? (impH+impL)/2.0 : na
+inPrem = na(mid) or close >= mid
+inDisc = na(mid) or close <= mid
+
+var bool armS = false
+var bool armL = false
+var bool recS = false
+var bool recL = false
+var int armSB = 0
+var int armLB = 0
+var float swHi = na
+var float swLo = na
+var float erlS = na
+var float erlL = na
+var float mssSellLvl = na
+var float mssBuyLvl = na
+var int lastSig = na
+var int lockUntil = na
+var line mssGuideS = na
+var line mssGuideL = na
+
+if array.size(hPx) > 0
+    int i = array.size(hPx)-1
+    while i >= 0
+        float px = array.get(hPx, i)
+        if high > px
+            line.set_extend(array.get(hLn,i), extend.none)
+            line.set_x2(array.get(hLn,i), bar_index)
+            array.remove(hPx,i)
+            array.remove(hLn,i)
+            bool first = not armS
+            swHi := first ? high : math.max(nz(swHi), high)
+            erlS := na(erlS) ? px : math.min(erlS, px)
+            armS := true
+            recS := false
+            armSB := bar_index
+            if first or na(mssSellLvl)
+                mssSellLvl := not na(lastL) ? lastL : ta.lowest(low, pivLen*3)
+        i -= 1
+
+if array.size(lPx) > 0
+    int j = array.size(lPx)-1
+    while j >= 0
+        float px = array.get(lPx, j)
+        if low < px
+            line.set_extend(array.get(lLn,j), extend.none)
+            line.set_x2(array.get(lLn,j), bar_index)
+            array.remove(lPx,j)
+            array.remove(lLn,j)
+            bool firstL = not armL
+            swLo := firstL ? low : math.min(nz(swLo), low)
+            erlL := na(erlL) ? px : math.max(erlL, px)
+            armL := true
+            recL := false
+            armLB := bar_index
+            if firstL or na(mssBuyLvl)
+                mssBuyLvl := not na(lastH) ? lastH : ta.highest(high, pivLen*3)
+        j -= 1
+
+if armS and not recS and not na(erlS) and close < erlS
+    recS := true
+if armL and not recL and not na(erlL) and close > erlL
+    recL := true
+
+if showGuides and armS and not na(mssSellLvl)
+    line.delete(mssGuideS)
+    mssGuideS := line.new(armSB, mssSellLvl, bar_index, mssSellLvl, color=color.new(cSell, 40), style=line.style_dotted)
+if showGuides and armL and not na(mssBuyLvl)
+    line.delete(mssGuideL)
+    mssGuideL := line.new(armLB, mssBuyLvl, bar_index, mssBuyLvl, color=color.new(cBuy, 40), style=line.style_dotted)
+
+if armS and bar_index-armSB > mssWait
+    armS := false
+    recS := false
+    swHi := na
+    erlS := na
+    mssSellLvl := na
+    line.delete(mssGuideS)
+if armL and bar_index-armLB > mssWait
+    armL := false
+    recL := false
+    swLo := na
+    erlL := na
+    mssBuyLvl := na
+    line.delete(mssGuideL)
+
+body = math.abs(close-open)
+rng = math.max(high-low, syminfo.mintick)
+dispOK = dispMin <= 0 or body >= dispMin*atr
+bodyClean = body / rng  // 1 = full body, low wick noise
+sweepDepthS = armS ? (nz(swHi)-nz(mssSellLvl)) / atr : 0.0
+sweepDepthB = armL ? (nz(mssBuyLvl)-nz(swLo)) / atr : 0.0
+volOK = nz(volSma) > 0 ? volume / volSma : 1.0
+
+coreSell = armS and not na(mssSellLvl) and close < mssSellLvl and dispOK
+coreBuy  = armL and not na(mssBuyLvl) and close > mssBuyLvl and dispOK
+
+if armS and coreBuy
+    armS := false
+    recS := false
+    swHi := na
+    erlS := na
+    mssSellLvl := na
+    line.delete(mssGuideS)
+if armL and coreSell
+    armL := false
+    recL := false
+    swLo := na
+    erlL := na
+    mssBuyLvl := na
+    line.delete(mssGuideL)
+
+coreSell := armS and not na(mssSellLvl) and close < mssSellLvl and dispOK
+coreBuy  := armL and not na(mssBuyLvl) and close > mssBuyLvl and dispOK
+
+// ── Advanced strength score ────────────────────────────────────────
+f_score(bool isSell) =>
+    float num = 0.0
+    float den = wStruct+wHTF+wMTF+wDisp+wSweep+wRecl+wOTE+wSession+wVol+wBody+wCool
+    // structure
+    float sStruct = isSell ? (structTrend==-1?1.0:structTrend==0?0.45:0.15) : (structTrend==1?1.0:structTrend==0?0.45:0.15)
+    num += wStruct * sStruct
+    // HTF
+    float sHtf = isSell ? (htf==-1?1.0:htf==0?0.4:0.0) : (htf==1?1.0:htf==0?0.4:0.0)
+    num += wHTF * sHtf
+    // MTF
+    float sMtf = isSell ? math.min(1.0, bearV/5.0) : math.min(1.0, bullV/5.0)
+    num += wMTF * sMtf
+    // displacement
+    float sDisp = math.min(1.0, (body/atr) / math.max(dispMin > 0 ? dispMin : 0.25, 0.05))
+    num += wDisp * sDisp
+    // sweep depth
+    float sSw = math.min(1.0, (isSell ? sweepDepthS : sweepDepthB) / 0.8)
+    num += wSweep * sSw
+    // reclaim
+    float sRec = isSell ? (recS?1.0:0.25) : (recL?1.0:0.25)
+    num += wRecl * sRec
+    // OTE
+    float sOte = isSell ? (inPrem?1.0:0.2) : (inDisc?1.0:0.2)
+    num += wOTE * sOte
+    // session
+    num += wSession * (inSession ? 1.0 : 0.2)
+    // volume
+    num += wVol * math.min(1.0, math.max(0.0, (volOK-0.8)/0.8))
+    // clean body
+    num += wBody * math.min(1.0, bodyClean)
+    // cool after opposite impulse
+    num += wCool * (isSell ? (coolForSell?1.0:0.3) : (coolForBuy?1.0:0.3))
+    math.round(100 * num / den)
+
+scS = coreSell ? f_score(true) : 0
+scB = coreBuy ? f_score(false) : 0
+
+flowSell = not useMTFFilter or bearV >= mtfNeed
+flowBuy  = not useMTFFilter or bullV >= mtfNeed
+htfSellOK = not blockOppHTF or htf != 1
+htfBuyOK  = not blockOppHTF or htf != -1
+gapOK = (na(lastSig) or bar_index-lastSig >= cdBars) and (na(lockUntil) or bar_index > lockUntil)
+
+baseSell = coreSell and not sellIntoPump and flowSell and htfSellOK and scS >= normalScore and gapOK
+baseBuy  = coreBuy and not buyIntoDump and flowBuy and htfBuyOK and scB >= normalScore and gapOK
+
+isStrongSell = baseSell and scS >= strongScore and bearV >= strongMTF and (not needStructForStrong or structTrend==-1) and (not needSessionStrong or inSession)
+isStrongBuy  = baseBuy and scB >= strongScore and bullV >= strongMTF and (not needStructForStrong or structTrend==1) and (not needSessionStrong or inSession)
+isEliteSell = isStrongSell and scS >= eliteScore and (recS or coolForSell)
+isEliteBuy  = isStrongBuy and scB >= eliteScore and (recL or coolForBuy)
+
+showAll = dispMode == "All signals" or dispMode == "All + dim weak"
+showStrongOnly = dispMode == "Strong+ only"
+dimWeak = dispMode == "All + dim weak"
+
+gateSell = showStrongOnly ? (isStrongSell or isEliteSell) : baseSell
+gateBuy  = showStrongOnly ? (isStrongBuy or isEliteBuy) : baseBuy
+
+ghostSell = showGhost and coreSell and not gateSell
+ghostBuy  = showGhost and coreBuy and not gateBuy
+
+f_tier(bool elite, bool strong) =>
+    elite ? "ELITE" : strong ? "STRONG" : "NORMAL"
+
+f_grade(int sc) =>
+    sc >= 85 ? "A+" : sc >= 72 ? "A" : sc >= 58 ? "B" : sc >= 45 ? "C" : "D"
+
+var int nB = 0
+var int nS = 0
+var int nStrong = 0
+var int nElite = 0
+var int wins = 0
+var int losses = 0
+var int winsStrong = 0
+var int lossesStrong = 0
+var bool trdOn = false
+var bool trdLong = false
+var bool trdWasStrong = false
+var float trdSL = na
+var float trdTP = na
+var line enL = na
+var line slL = na
+var line tpL = na
+
+if gateSell
+    tier = f_tier(isEliteSell, isStrongSell)
+    bool bright = isEliteSell or isStrongSell or not dimWeak
+    col = bright ? cSell : color.new(cSell, 55)
+    sz = isEliteSell or isStrongSell ? size.normal : size.small
+    prefix = isEliteSell ? "⚡ELITE SELL " : isStrongSell ? "◆STRONG SELL " : "SELL "
+    label.new(bar_index, high, prefix + f_grade(scS) + " (" + str.tostring(scS) + ")\n" + tier + " | MTF " + str.tostring(bearV) + "/5", style=label.style_label_down, color=col, textcolor=color.white, size=sz)
+    nS += 1
+    if isStrongSell or isEliteSell
+        nStrong += 1
+    if isEliteSell
+        nElite += 1
+    lastSig := bar_index
+    if showSLTP
+        float en = close
+        float sl = nz(swHi, high) + slBuff*atr
+        float rr = (isStrongSell or isEliteSell) ? rrStrong : rrNormal
+        float tp = en - rr*(sl-en)
+        line.delete(enL)
+        line.delete(slL)
+        line.delete(tpL)
+        enL := line.new(bar_index, en, bar_index, en, color=color.gray, style=line.style_dotted)
+        slL := line.new(bar_index, sl, bar_index, sl, color=cSell, style=line.style_dashed, width=2)
+        tpL := line.new(bar_index, tp, bar_index, tp, color=#1D9E75, style=line.style_dashed, width=2)
+        trdOn := true
+        trdLong := false
+        trdWasStrong := isStrongSell or isEliteSell
+        trdSL := sl
+        trdTP := tp
+    if isStrongSell or isEliteSell
+        alert("QT " + tier + " SELL " + str.tostring(scS), alert.freq_once_per_bar_close)
+    armS := false
+    recS := false
+    swHi := na
+    erlS := na
+    mssSellLvl := na
+    line.delete(mssGuideS)
+
+if gateBuy
+    tierB = f_tier(isEliteBuy, isStrongBuy)
+    bool brightB = isEliteBuy or isStrongBuy or not dimWeak
+    colB = brightB ? cBuy : color.new(cBuy, 55)
+    szB = isEliteBuy or isStrongBuy ? size.normal : size.small
+    prefixB = isEliteBuy ? "⚡ELITE BUY " : isStrongBuy ? "◆STRONG BUY " : "BUY "
+    label.new(bar_index, low, prefixB + f_grade(scB) + " (" + str.tostring(scB) + ")\n" + tierB + " | MTF " + str.tostring(bullV) + "/5", style=label.style_label_up, color=colB, textcolor=color.white, size=szB)
+    nB += 1
+    if isStrongBuy or isEliteBuy
+        nStrong += 1
+    if isEliteBuy
+        nElite += 1
+    lastSig := bar_index
+    if showSLTP
+        float en = close
+        float sl = nz(swLo, low) - slBuff*atr
+        float rr = (isStrongBuy or isEliteBuy) ? rrStrong : rrNormal
+        float tp = en + rr*(en-sl)
+        line.delete(enL)
+        line.delete(slL)
+        line.delete(tpL)
+        enL := line.new(bar_index, en, bar_index, en, color=color.gray, style=line.style_dotted)
+        slL := line.new(bar_index, sl, bar_index, sl, color=cSell, style=line.style_dashed, width=2)
+        tpL := line.new(bar_index, tp, bar_index, tp, color=#1D9E75, style=line.style_dashed, width=2)
+        trdOn := true
+        trdLong := true
+        trdWasStrong := isStrongBuy or isEliteBuy
+        trdSL := sl
+        trdTP := tp
+    if isStrongBuy or isEliteBuy
+        alert("QT " + tierB + " BUY " + str.tostring(scB), alert.freq_once_per_bar_close)
+    armL := false
+    recL := false
+    swLo := na
+    erlL := na
+    mssBuyLvl := na
+    line.delete(mssGuideL)
+
+if ghostSell
+    label.new(bar_index, high, sellIntoPump ? "×fade↑" : "×filt", style=label.style_label_down, color=color.new(color.gray, 75), textcolor=color.white, size=size.tiny)
+    armS := false
+    recS := false
+    swHi := na
+    erlS := na
+    mssSellLvl := na
+    line.delete(mssGuideS)
+if ghostBuy
+    label.new(bar_index, low, buyIntoDump ? "×fade↓" : "×filt", style=label.style_label_up, color=color.new(color.gray, 75), textcolor=color.white, size=size.tiny)
+    armL := false
+    recL := false
+    swLo := na
+    erlL := na
+    mssBuyLvl := na
+    line.delete(mssGuideL)
+
+if coreSell and not gateSell and not ghostSell
+    armS := false
+    recS := false
+    swHi := na
+    erlS := na
+    mssSellLvl := na
+    line.delete(mssGuideS)
+if coreBuy and not gateBuy and not ghostBuy
+    armL := false
+    recL := false
+    swLo := na
+    erlL := na
+    mssBuyLvl := na
+    line.delete(mssGuideL)
+
+if trdOn and not gateSell and not gateBuy
+    line.set_x2(enL, bar_index)
+    line.set_x2(slL, bar_index)
+    line.set_x2(tpL, bar_index)
+    if trdLong ? high >= trdTP : low <= trdTP
+        wins += 1
+        if trdWasStrong
+            winsStrong += 1
+        label.new(bar_index, trdTP, "TP", style=label.style_label_left, color=#1D9E75, textcolor=color.white, size=size.tiny)
+        trdOn := false
+    else if trdLong ? low <= trdSL : high >= trdSL
+        losses += 1
+        if trdWasStrong
+            lossesStrong += 1
+        if slLockBars > 0
+            lockUntil := bar_index + slLockBars
+        label.new(bar_index, trdSL, "SL", style=label.style_label_left, color=cSell, textcolor=color.white, size=size.tiny)
+        trdOn := false
+
+closedN = wins+losses
+closedStrong = winsStrong+lossesStrong
+wr = closedN > 0 ? math.round(100.0*wins/closedN) : na
+wrS = closedStrong > 0 ? math.round(100.0*winsStrong/closedStrong) : na
+
+status = not armS and not armL ? "idle" : sellIntoPump and armS ? "SELL blocked ↑impulse" : buyIntoDump and armL ? "BUY blocked ↓impulse" : armS ? "SELL armed" : "BUY armed"
+
+var table dash = na
+if barstate.islast
+    if na(dash)
+        dash := table.new(position.top_right, 2, 11, bgcolor=color.new(#0B1220, 8), border_width=1, border_color=color.gray)
+    table.cell(dash, 0, 0, "QT PRO 2.4", text_color=color.white, text_size=size.small)
+    table.cell(dash, 1, 0, "STRENGTH", text_color=cStrong, text_size=size.small)
+    table.cell(dash, 0, 1, "Struct", text_color=color.silver, text_size=size.tiny)
+    table.cell(dash, 1, 1, structTrend==1?"BULL":structTrend==-1?"BEAR":"—", text_color=structTrend==1?cBuy:structTrend==-1?cSell:color.gray, text_size=size.tiny)
+    table.cell(dash, 0, 2, "Impulse", text_color=color.silver, text_size=size.tiny)
+    table.cell(dash, 1, 2, upPush?"UP":downPush?"DOWN":"flat", text_color=upPush?cBuy:downPush?cSell:color.gray, text_size=size.tiny)
+    table.cell(dash, 0, 3, "HTF", text_color=color.silver, text_size=size.tiny)
+    table.cell(dash, 1, 3, htf==1?"BULL":htf==-1?"BEAR":"—", text_color=htf==1?cBuy:htf==-1?cSell:color.gray, text_size=size.tiny)
+    table.cell(dash, 0, 4, "MTF B/S", text_color=color.silver, text_size=size.tiny)
+    table.cell(dash, 1, 4, str.tostring(bullV)+" / "+str.tostring(bearV), text_color=color.white, text_size=size.tiny)
+    table.cell(dash, 0, 5, "Signals B/S", text_color=color.silver, text_size=size.tiny)
+    table.cell(dash, 1, 5, str.tostring(nB)+" / "+str.tostring(nS), text_color=color.white, text_size=size.tiny)
+    table.cell(dash, 0, 6, "STRONG/ELITE", text_color=color.silver, text_size=size.tiny)
+    table.cell(dash, 1, 6, str.tostring(nStrong)+" / "+str.tostring(nElite), text_color=cStrong, text_size=size.tiny)
+    table.cell(dash, 0, 7, "WR all", text_color=color.silver, text_size=size.tiny)
+    table.cell(dash, 1, 7, na(wr)?"n/a":str.tostring(wr)+"% ("+str.tostring(closedN)+")", text_color=not na(wr) and wr>=55?#1D9E75:color.orange, text_size=size.tiny)
+    table.cell(dash, 0, 8, "WR strong", text_color=color.silver, text_size=size.tiny)
+    table.cell(dash, 1, 8, na(wrS)?"n/a":str.tostring(wrS)+"% ("+str.tostring(closedStrong)+")", text_color=not na(wrS) and wrS>=60?#1D9E75:color.orange, text_size=size.tiny)
+    table.cell(dash, 0, 9, "Mode", text_color=color.silver, text_size=size.tiny)
+    table.cell(dash, 1, 9, dispMode, text_color=color.white, text_size=size.tiny)
+    table.cell(dash, 0, 10, "Status", text_color=color.silver, text_size=size.tiny)
+    table.cell(dash, 1, 10, status, text_color=color.orange, text_size=size.tiny)
+
+alertcondition(isEliteSell or isEliteBuy, "QT ELITE", "Elite confluence signal")
+alertcondition(isStrongSell or isStrongBuy, "QT STRONG", "Strong confluence signal")
+alertcondition(gateSell, "QT SELL any", "Any sell print")
+alertcondition(gateBuy, "QT BUY any", "Any buy print")

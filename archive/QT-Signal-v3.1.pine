@@ -1,0 +1,261 @@
+//@version=6
+// QT Signal v3.1 — working ERL sweep → MSS (scalp + swing tags)
+// Fixed: previous Sniper stacked KZ+bias+score so almost nothing printed.
+indicator("QT Signal v3.1", shorttitle="QT", overlay=true, max_labels_count=500, max_lines_count=500)
+
+pivLen      = input.int(5, "Pivot length", minval=2, maxval=20)
+maxKeep     = input.int(15, "ERL levels kept per side", minval=3, maxval=50)
+mssWait     = input.int(30, "Max bars sweep→MSS", minval=5, maxval=100)
+minSwingATR = input.float(0.35, "Min swing (x ATR)", minval=0.05, step=0.05)
+dispMinATR  = input.float(0.20, "Min MSS body (x ATR)", minval=0.0, step=0.05)
+htfTF       = input.timeframe("15", "Bias TF")
+htfPiv      = input.int(4, "Bias pivot length", minval=2, maxval=15)
+tz          = input.string("America/New_York", "Timezone")
+
+showScalp   = input.bool(true, "Tag SCALP (in killzone)")
+showSwing   = input.bool(true, "Tag SWING (with HTF bias)")
+scalpNeedKZ = input.bool(false, "Scalp requires killzone (OFF = more signals)")
+blockAgainstBias = input.bool(true, "Block signals against HTF bias")
+minScore    = input.int(45, "Min score to print", minval=0, maxval=100)
+showSLTP    = input.bool(true, "Show SL/TP")
+slBuff      = input.float(0.2, "SL buffer (x ATR)", minval=0.0, step=0.05)
+rrScalp     = input.float(1.5, "Scalp R:R", minval=1.0, step=0.1)
+rrSwing     = input.float(2.5, "Swing R:R", minval=1.0, step=0.1)
+cBuy        = input.color(#1E88E5, "BUY color")
+cSell       = input.color(#E53935, "SELL color")
+cERL        = input.color(#FF8F00, "ERL color")
+
+atr = ta.atr(14)
+
+inKZ = not na(time(timeframe.period, "1800-0000:1234567", tz)) or not na(time(timeframe.period, "0100-0500:23456", tz)) or not na(time(timeframe.period, "0700-1300:23456", tz)) or not na(time(timeframe.period, "1300-1600:23456", tz))
+inMacro = not na(time(timeframe.period, "0230-0300:23456", tz)) or not na(time(timeframe.period, "0400-0430:23456", tz)) or not na(time(timeframe.period, "0850-0910:23456", tz)) or not na(time(timeframe.period, "0950-1010:23456", tz))
+inSession = inKZ or inMacro
+
+f_bias() =>
+    var int st = 0
+    var float lh = na
+    var float ll = na
+    float phb = ta.pivothigh(high, htfPiv, htfPiv)
+    float plb = ta.pivotlow(low, htfPiv, htfPiv)
+    if not na(phb)
+        lh := phb
+    if not na(plb)
+        ll := plb
+    if not na(lh) and ta.crossover(close, lh)
+        st := 1
+    if not na(ll) and ta.crossunder(close, ll)
+        st := -1
+    st
+
+bias = request.security(syminfo.tickerid, htfTF, f_bias(), lookahead=barmerge.lookahead_off)
+
+var array<float> hPrice = array.new<float>()
+var array<line>  hLine  = array.new<line>()
+var array<float> lPrice = array.new<float>()
+var array<line>  lLine  = array.new<line>()
+
+ph = ta.pivothigh(high, pivLen, pivLen)
+pl = ta.pivotlow(low, pivLen, pivLen)
+var float lastH = na
+var float lastL = na
+
+phOK = not na(ph) and (na(lastL) or math.abs(ph - lastL) >= minSwingATR * atr)
+plOK = not na(pl) and (na(lastH) or math.abs(lastH - pl) >= minSwingATR * atr)
+
+if phOK
+    lastH := ph
+    ln = line.new(bar_index - pivLen, ph, bar_index, ph, extend=extend.right, color=cERL, width=1)
+    label.new(bar_index, ph, "ERL", style=label.style_none, textcolor=cERL, size=size.tiny)
+    array.push(hPrice, ph)
+    array.push(hLine, ln)
+    if array.size(hPrice) > maxKeep
+        array.shift(hPrice)
+        line.delete(array.shift(hLine))
+
+if plOK
+    lastL := pl
+    ln2 = line.new(bar_index - pivLen, pl, bar_index, pl, extend=extend.right, color=cERL, width=1)
+    label.new(bar_index, pl, "ERL", style=label.style_none, textcolor=cERL, size=size.tiny)
+    array.push(lPrice, pl)
+    array.push(lLine, ln2)
+    if array.size(lPrice) > maxKeep
+        array.shift(lPrice)
+        line.delete(array.shift(lLine))
+
+var bool  armS = false
+var bool  armL = false
+var int   armSBar = 0
+var int   armLBar = 0
+var float sweepHi = na
+var float sweepLo = na
+
+if array.size(hPrice) > 0
+    int i = array.size(hPrice) - 1
+    while i >= 0
+        float px = array.get(hPrice, i)
+        if high > px
+            line.set_extend(array.get(hLine, i), extend.none)
+            line.set_x2(array.get(hLine, i), bar_index)
+            array.remove(hPrice, i)
+            array.remove(hLine, i)
+            sweepHi := na(sweepHi) ? high : math.max(sweepHi, high)
+            armS := true
+            armSBar := bar_index
+        i -= 1
+
+if array.size(lPrice) > 0
+    int j = array.size(lPrice) - 1
+    while j >= 0
+        float px = array.get(lPrice, j)
+        if low < px
+            line.set_extend(array.get(lLine, j), extend.none)
+            line.set_x2(array.get(lLine, j), bar_index)
+            array.remove(lPrice, j)
+            array.remove(lLine, j)
+            sweepLo := na(sweepLo) ? low : math.min(sweepLo, low)
+            armL := true
+            armLBar := bar_index
+        j -= 1
+
+if armS and bar_index - armSBar > mssWait
+    armS := false
+    sweepHi := na
+if armL and bar_index - armLBar > mssWait
+    armL := false
+    sweepLo := na
+
+body = math.abs(close - open)
+dispOK = dispMinATR <= 0 or body >= dispMinATR * atr
+
+rawSell = armS and not na(lastL) and close < lastL and dispOK
+rawBuy  = armL and not na(lastH) and close > lastH and dispOK
+
+var float rngHi = na
+var float rngLo = na
+if phOK and not na(lastL)
+    rngHi := ph
+    rngLo := lastL
+if plOK and not na(lastH)
+    rngHi := lastH
+    rngLo := pl
+mid = not na(rngHi) and not na(rngLo) ? (rngHi + rngLo) / 2.0 : na
+inPrem = not na(mid) and close >= mid
+inDisc = not na(mid) and close <= mid
+
+f_score(bool isSell) =>
+    int s = 40
+    if isSell
+        s += bias == -1 ? 25 : bias == 0 ? 10 : 0
+        s += inPrem ? 20 : 5
+    else
+        s += bias == 1 ? 25 : bias == 0 ? 10 : 0
+        s += inDisc ? 20 : 5
+    s += inSession ? 10 : 0
+    s += dispOK ? 5 : 0
+    math.min(100, s)
+
+sellScore = rawSell ? f_score(true) : na
+buyScore  = rawBuy  ? f_score(false) : na
+
+sellOK = rawSell and sellScore >= minScore and (not blockAgainstBias or bias != 1)
+buyOK  = rawBuy  and buyScore  >= minScore and (not blockAgainstBias or bias != -1)
+
+isSwingSell = sellOK and showSwing and bias == -1 and inPrem
+isSwingBuy  = buyOK  and showSwing and bias == 1  and inDisc
+isScalpSell = sellOK and showScalp and not isSwingSell and (not scalpNeedKZ or inSession)
+isScalpBuy  = buyOK  and showScalp and not isSwingBuy  and (not scalpNeedKZ or inSession)
+
+sigSell = isSwingSell or isScalpSell
+sigBuy  = isSwingBuy or isScalpBuy
+
+var int nBuy = 0
+var int nSell = 0
+var int wins = 0
+var int losses = 0
+var bool trdOn = false
+var bool trdLong = false
+var float trdSL = na
+var float trdTP = na
+var line enL = na
+var line slL = na
+var line tpL = na
+
+if sigSell
+    tag = isSwingSell ? "SWING SELL " : "SCALP SELL "
+    label.new(bar_index, high, tag + str.tostring(sellScore), style=label.style_label_down, color=cSell, textcolor=color.white, size=size.normal)
+    nSell += 1
+    if showSLTP
+        float en = close
+        float sl = nz(sweepHi, high) + slBuff * atr
+        float risk = sl - en
+        float tp = en - (isSwingSell ? rrSwing : rrScalp) * risk
+        line.delete(enL)
+        line.delete(slL)
+        line.delete(tpL)
+        enL := line.new(bar_index, en, bar_index, en, color=color.gray, style=line.style_dotted)
+        slL := line.new(bar_index, sl, bar_index, sl, color=cSell, style=line.style_dashed, width=2)
+        tpL := line.new(bar_index, tp, bar_index, tp, color=#43A047, style=line.style_dashed, width=2)
+        trdOn := true
+        trdLong := false
+        trdSL := sl
+        trdTP := tp
+    armS := false
+    sweepHi := na
+    alert(tag + str.tostring(sellScore), alert.freq_once_per_bar_close)
+
+if sigBuy
+    tagB = isSwingBuy ? "SWING BUY " : "SCALP BUY "
+    label.new(bar_index, low, tagB + str.tostring(buyScore), style=label.style_label_up, color=cBuy, textcolor=color.white, size=size.normal)
+    nBuy += 1
+    if showSLTP
+        float enB = close
+        float slB = nz(sweepLo, low) - slBuff * atr
+        float riskB = enB - slB
+        float tpB = enB + (isSwingBuy ? rrSwing : rrScalp) * riskB
+        line.delete(enL)
+        line.delete(slL)
+        line.delete(tpL)
+        enL := line.new(bar_index, enB, bar_index, enB, color=color.gray, style=line.style_dotted)
+        slL := line.new(bar_index, slB, bar_index, slB, color=cSell, style=line.style_dashed, width=2)
+        tpL := line.new(bar_index, tpB, bar_index, tpB, color=#43A047, style=line.style_dashed, width=2)
+        trdOn := true
+        trdLong := true
+        trdSL := slB
+        trdTP := tpB
+    armL := false
+    sweepLo := na
+    alert(tagB + str.tostring(buyScore), alert.freq_once_per_bar_close)
+
+if trdOn and not sigSell and not sigBuy
+    line.set_x2(enL, bar_index)
+    line.set_x2(slL, bar_index)
+    line.set_x2(tpL, bar_index)
+    if trdLong ? high >= trdTP : low <= trdTP
+        wins += 1
+        label.new(bar_index, trdTP, "TP", style=label.style_label_left, color=#43A047, textcolor=color.white, size=size.tiny)
+        trdOn := false
+    else if trdLong ? low <= trdSL : high >= trdSL
+        losses += 1
+        label.new(bar_index, trdSL, "SL", style=label.style_label_left, color=cSell, textcolor=color.white, size=size.tiny)
+        trdOn := false
+
+closedN = wins + losses
+wr = closedN > 0 ? math.round(100.0 * wins / closedN) : na
+
+var table t = na
+if barstate.islast
+    if na(t)
+        t := table.new(position.top_right, 2, 5, bgcolor=color.new(#111, 5), border_width=1, border_color=color.gray)
+    table.cell(t, 0, 0, "QT v3.1", text_color=color.white, text_size=size.small)
+    table.cell(t, 1, 0, "Bias " + (bias == 1 ? "BULL" : bias == -1 ? "BEAR" : "—"), text_color=bias == 1 ? cBuy : bias == -1 ? cSell : color.gray, text_size=size.small)
+    table.cell(t, 0, 1, "Signals", text_color=color.silver, text_size=size.tiny)
+    table.cell(t, 1, 1, "B " + str.tostring(nBuy) + " / S " + str.tostring(nSell), text_color=color.white, text_size=size.tiny)
+    table.cell(t, 0, 2, "Win rate", text_color=color.silver, text_size=size.tiny)
+    table.cell(t, 1, 2, na(wr) ? "n/a" : str.tostring(wr) + "%", text_color=not na(wr) and wr >= 60 ? #43A047 : color.orange, text_size=size.tiny)
+    table.cell(t, 0, 3, "Session", text_color=color.silver, text_size=size.tiny)
+    table.cell(t, 1, 3, inSession ? "KZ" : "off", text_color=inSession ? #43A047 : color.gray, text_size=size.tiny)
+    table.cell(t, 0, 4, "Armed", text_color=color.silver, text_size=size.tiny)
+    table.cell(t, 1, 4, (armL ? "L " : "") + (armS ? "S" : "") + (not armL and not armS ? "—" : ""), text_color=color.white, text_size=size.tiny)
+
+alertcondition(sigSell, "QT SELL", "QT sell")
+alertcondition(sigBuy, "QT BUY", "QT buy")
