@@ -1,4 +1,4 @@
-# QT Price — Complete
+# QT Price — Complete v2
 
 Single-file TradingView Pine Script (v6) for ICT-style confluence trading.
 
@@ -8,20 +8,43 @@ Single-file TradingView Pine Script (v6) for ICT-style confluence trading.
 
 Remove every other QT / Sniper / Signal / PRO / Orca indicator from the chart. One script only.
 
+## Signal pipeline
+
+```
+Pivot ERL → Liquidity sweep arms side → (optional) reclaim
+    → Close breaks frozen MSS (+ displacement)
+    → Impulse / HTF / MTF / risk filters
+    → Score → NORMAL / ◆STRONG / ⚡ELITE
+```
+
+With **Confirm signals on bar close** enabled (default), entries do not repaint.
+
 ## What’s inside
 
 | Layer | What it does |
 |--------|----------------|
-| **Core** | ERL sweep → frozen MSS entry |
+| **Core** | ERL sweep → frozen MSS entry (optional reclaim) |
 | **Trend Guard** | Blocks fading into active impulse |
 | **Strength** | NORMAL / ◆STRONG / ⚡ELITE scoring |
 | **FVG** | Fair Value Gaps (draw + score) |
 | **CISD** | Change in State of Delivery |
 | **MSS** | Market Structure Shift (core + score weight) |
 | **Order Blocks** | Last opposing candle before displacement |
-| **Liquidity** | Equal highs/lows zones + sweep context |
+| **Liquidity** | Equal highs/lows zones; swept levels expire |
 | **MTF** | Multi-timeframe bias panel |
-| **SL/TP** | On-chart R:R + win-rate dashboard |
+| **SL/TP** | On-chart R:R + honest win-rate dashboard |
+
+## v2 quality upgrades
+
+- Non-repainting mode via bar-close confirmation
+- ICT-correct optional **reclaim-before-MSS** gate
+- Invalid MSS levels rejected (wrong side of swept ERL)
+- Same-bar buy/sell conflict → higher score wins
+- Hard HTF fade block on by default
+- ELITE uses **hard ICT hits** only (near-LQ alone does not count)
+- SL distance sanity (min/max ATR) before a signal prints
+- Trade manager: resolve TP/SL before new entries; replacements no longer corrupt WR
+- `useStructTrend` actually affects the score
 
 ## Recommended settings
 
@@ -32,6 +55,8 @@ Remove every other QT / Sniper / Signal / PRO / Orca indicator from the chart. O
 | 15m | `All + dim weak` |
 
 Alerts: prefer **QT STRONG** / **QT ELITE**.
+
+For maximum selectivity: keep reclaim ON, HTF block ON, display `Strong+ only`.
 
 ## Archive
 
