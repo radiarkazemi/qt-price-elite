@@ -46,17 +46,24 @@ With **Confirm signals on bar close** enabled (default), entries do not repaint.
 - Trade manager: resolve TP/SL before new entries; replacements no longer corrupt WR
 - `useStructTrend` actually affects the score
 
+## Important
+
+**CISD / FVG / OB boxes are NOT trade signals.**  
+Real entries are labeled **`QT BUY` / `QT SELL` / `QT STRONG` / `QT ELITE`** only.
+
+Default **Clean chart** hides ICT drawings so the chart is not flooded with CISD markers.
+
 ## Recommended settings
 
 | Chart | Display mode |
 |-------|----------------|
-| 1m | `Strong+ only` |
-| 5m | `All + dim weak` |
+| 1m | `Strong+ only` + Clean chart ON |
+| 5m | `All + dim weak` + Clean chart ON |
 | 15m | `All + dim weak` |
 
 Alerts: prefer **QT STRONG** / **QT ELITE**.
 
-For maximum selectivity: keep reclaim ON, HTF block ON, display `Strong+ only`.
+For maximum selectivity: keep reclaim ON, HTF+MTF block ON, display `Strong+ only`.
 
 ## Archive
 

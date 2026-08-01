@@ -33,8 +33,9 @@ cSell = input.color(#E23A44, "SELL", group=grp)
 cStrong = input.color(#FFD54F, "STRONG accent", group=grp)
 
 grpD = "Display"
-dispMode = input.string("All + dim weak", "Signal display", options=["All signals", "All + dim weak", "Strong+ only"], group=grpD)
-showGhost = input.bool(true, "Ghost impulse-blocked fades", group=grpD)
+dispMode = input.string("Strong+ only", "Signal display", options=["All signals", "All + dim weak", "Strong+ only"], group=grpD)
+cleanChart = input.bool(true, "Clean chart (hide ICT drawings)", group=grpD, tooltip="ON = only real QT BUY/SELL labels + ERL/MSS guides. CISD/FVG/OB/LQ drawings stay off. ICT still scores in the background.")
+showGhost = input.bool(false, "Ghost impulse-blocked fades", group=grpD)
 showERLlbl = input.bool(false, "Label every ERL", group=grpD)
 showGuides = input.bool(true, "Dotted frozen MSS guide", group=grpD)
 showMTFpanel = input.bool(true, "Show MTF bias panel", group=grpD)
@@ -42,15 +43,17 @@ tagScalpSwing = input.bool(true, "Tag SCALP / SWING", group=grpD)
 showICTTags = input.bool(true, "Show ICT tags on signal labels", group=grpD)
 
 grpICT = "ICT tools (draw + score)"
-showFVG = input.bool(true, "Draw FVG", group=grpICT)
-showCISD = input.bool(true, "Mark CISD arrows", group=grpICT)
-showOB = input.bool(true, "Draw Order Blocks", group=grpICT)
-showLQZ = input.bool(true, "Draw Liquidity zones", group=grpICT)
+showFVG = input.bool(false, "Draw FVG", group=grpICT)
+showCISD = input.bool(false, "Mark CISD arrows", group=grpICT, tooltip="CISD is confluence only — NOT a trade signal. Keep OFF unless debugging.")
+cisdOnlyArmed = input.bool(true, "CISD labels only when armed", group=grpICT)
+showOB = input.bool(false, "Draw Order Blocks", group=grpICT)
+showLQZ = input.bool(false, "Draw Liquidity zones", group=grpICT)
 fvgKeep = input.int(8, "Max FVG boxes", minval=2, maxval=30, group=grpICT)
 obKeep = input.int(6, "Max OB boxes", minval=2, maxval=20, group=grpICT)
 lqTol = input.float(0.15, "Equal H/L tolerance (x ATR)", minval=0.05, step=0.05, group=grpICT)
 obDispMin = input.float(0.45, "OB displacement (x ATR)", minval=0.15, step=0.05, group=grpICT)
-cisdBody = input.float(0.25, "CISD min body (x ATR)", minval=0.05, step=0.05, group=grpICT)
+cisdBody = input.float(0.55, "CISD min body (x ATR)", minval=0.05, step=0.05, group=grpICT)
+cisdGap = input.int(6, "Min bars between CISD labels", minval=1, maxval=30, group=grpICT)
 cFVG = input.color(#26A69A, "Bull FVG", group=grpICT)
 cFVGb = input.color(#EF5350, "Bear FVG", group=grpICT)
 cOB = input.color(#1565C0, "Bull OB", group=grpICT)
@@ -93,7 +96,7 @@ strongNeedReclaim = input.bool(true, "STRONG+ needs ERL reclaim", group=grpS)
 grpF = "Optional hard filters"
 useMTFFilter = input.bool(false, "Hard MTF vote filter", group=grpF)
 mtfNeed = input.int(2, "Hard MTF votes needed", minval=1, maxval=5, group=grpF)
-blockOppHTF = input.bool(true, "Hard block against HTF", group=grpF, tooltip="Default ON in v2 — fading HTF BOS is the #1 false-signal source.")
+blockOppHTF = input.bool(true, "Hard block against HTF+MTF", group=grpF, tooltip="Blocks a side only when HTF opposes AND MTF majority also opposes. Scalps can still fire if MTF votes with you.")
 slLockBars = input.int(3, "Cooldown after SL (bars)", minval=0, maxval=30, group=grpF)
 minRiskATR = input.float(0.20, "Min SL distance (x ATR)", minval=0.05, step=0.05, group=grpF)
 maxRiskATR = input.float(2.50, "Max SL distance (x ATR)", minval=0.5, step=0.1, group=grpF)
@@ -116,6 +119,12 @@ atr = ta.atr(14)
 volSma = ta.sma(volume, 20)
 cdBars = autoCD ? (timeframe.isintraday ? (timeframe.multiplier <= 1 ? 8 : timeframe.multiplier <= 5 ? 5 : 3) : 2) : cooldown
 barOK = not confirmClose or barstate.isconfirmed
+
+// Clean chart overrides ICT drawings (scoring still runs)
+drawFVG = showFVG and not cleanChart
+drawCISD = showCISD and not cleanChart
+drawOB = showOB and not cleanChart
+drawLQZ = showLQZ and not cleanChart
 
 // Sessions (NY killzones + macros)
 inKZ = not na(time(timeframe.period, "1800-0000:1234567", tz)) or not na(time(timeframe.period, "0100-0500:23456", tz)) or not na(time(timeframe.period, "0700-1300:23456", tz)) or not na(time(timeframe.period, "1300-1600:23456", tz))
@@ -180,7 +189,7 @@ if bullFVG
     array.push(fvgTop, top)
     array.push(fvgBot, bot)
     array.push(fvgDir, 1)
-    array.push(fvgBoxes, showFVG ? box.new(bar_index - 2, top, bar_index, bot, border_color=color.new(cFVG, 40), bgcolor=color.new(cFVG, 85), extend=extend.right) : na)
+    array.push(fvgBoxes, drawFVG ? box.new(bar_index - 2, top, bar_index, bot, border_color=color.new(cFVG, 40), bgcolor=color.new(cFVG, 85), extend=extend.right) : na)
     if array.size(fvgBoxes) > fvgKeep
         box.delete(array.shift(fvgBoxes))
         array.shift(fvgTop)
@@ -193,7 +202,7 @@ if bearFVG
     array.push(fvgTop, topB)
     array.push(fvgBot, botB)
     array.push(fvgDir, -1)
-    array.push(fvgBoxes, showFVG ? box.new(bar_index - 2, topB, bar_index, botB, border_color=color.new(cFVGb, 40), bgcolor=color.new(cFVGb, 85), extend=extend.right) : na)
+    array.push(fvgBoxes, drawFVG ? box.new(bar_index - 2, topB, bar_index, botB, border_color=color.new(cFVGb, 40), bgcolor=color.new(cFVGb, 85), extend=extend.right) : na)
     if array.size(fvgBoxes) > fvgKeep
         box.delete(array.shift(fvgBoxes))
         array.shift(fvgTop)
@@ -234,22 +243,19 @@ if array.size(fvgDir) > 0
                 inBearFVG := true
         fj -= 1
 
-// ── CISD ───────────────────────────────────────────────────────────
-// Delivery flip: close takes prior opposing candle extreme with body
-cisdBull = close[1] < open[1] and close > open and body >= cisdBody * atr and close > high[1]
-cisdBear = close[1] > open[1] and close < open and body >= cisdBody * atr and close < low[1]
+// ── CISD (confluence only — never a trade signal by itself) ────────
+// Stronger: engulfs prior opposing candle + displacement vs 2-bar high/low
+cisdBull = close[1] < open[1] and close > open and body >= cisdBody * atr and close > high[1] and close > high[2] and bodyClean >= 0.55
+cisdBear = close[1] > open[1] and close < open and body >= cisdBody * atr and close < low[1] and close < low[2] and bodyClean >= 0.55
 var int lastCISD = 0
 var int lastCISDBar = na
+var int lastCISDLbl = na
 if cisdBull
     lastCISD := 1
     lastCISDBar := bar_index
-    if showCISD and barOK
-        label.new(bar_index, low, "CISD↑", style=label.style_label_up, color=color.new(cBuy, 30), textcolor=color.white, size=size.tiny)
 if cisdBear
     lastCISD := -1
     lastCISDBar := bar_index
-    if showCISD and barOK
-        label.new(bar_index, high, "CISD↓", style=label.style_label_down, color=color.new(cSell, 30), textcolor=color.white, size=size.tiny)
 freshCISDBull = lastCISD == 1 and not na(lastCISDBar) and bar_index - lastCISDBar <= 8
 freshCISDBear = lastCISD == -1 and not na(lastCISDBar) and bar_index - lastCISDBar <= 8
 
@@ -267,7 +273,7 @@ if bullDispOB
     array.push(obTop, oTop)
     array.push(obBot, oBot)
     array.push(obDir, 1)
-    array.push(obBoxes, showOB ? box.new(bar_index - 1, oTop, bar_index, oBot, border_color=cOB, bgcolor=color.new(cOB, 80), border_width=1, extend=extend.right) : na)
+    array.push(obBoxes, drawOB ? box.new(bar_index - 1, oTop, bar_index, oBot, border_color=cOB, bgcolor=color.new(cOB, 80), border_width=1, extend=extend.right) : na)
     if array.size(obBoxes) > obKeep
         box.delete(array.shift(obBoxes))
         array.shift(obTop)
@@ -280,7 +286,7 @@ if bearDispOB
     array.push(obTop, oTopB)
     array.push(obBot, oBotB)
     array.push(obDir, -1)
-    array.push(obBoxes, showOB ? box.new(bar_index - 1, oTopB, bar_index, oBotB, border_color=cOBb, bgcolor=color.new(cOBb, 80), border_width=1, extend=extend.right) : na)
+    array.push(obBoxes, drawOB ? box.new(bar_index - 1, oTopB, bar_index, oBotB, border_color=cOBb, bgcolor=color.new(cOBb, 80), border_width=1, extend=extend.right) : na)
     if array.size(obBoxes) > obKeep
         box.delete(array.shift(obBoxes))
         array.shift(obTop)
@@ -335,7 +341,7 @@ if not na(phICT)
             if math.abs(array.get(eqHi, hi) - phICT) <= lqTol * atr
                 float midH = (array.get(eqHi, hi) + phICT) / 2.0
                 float half = math.max(lqTol * atr * 0.5, syminfo.mintick)
-                if showLQZ
+                if drawLQZ
                     array.push(lqBoxes, box.new(bar_index - pivLen - 3, midH + half, bar_index, midH - half, border_color=color.new(cLQ, 20), bgcolor=color.new(cLQ, 88), extend=extend.right))
                 break
             hi -= 1
@@ -350,7 +356,7 @@ if not na(plICT)
             if math.abs(array.get(eqLo, li) - plICT) <= lqTol * atr
                 float midL = (array.get(eqLo, li) + plICT) / 2.0
                 float halfL = math.max(lqTol * atr * 0.5, syminfo.mintick)
-                if showLQZ
+                if drawLQZ
                     array.push(lqBoxes, box.new(bar_index - pivLen - 3, midL + halfL, bar_index, midL - halfL, border_color=color.new(cLQ, 20), bgcolor=color.new(cLQ, 88), extend=extend.right))
                 break
             li -= 1
@@ -456,6 +462,16 @@ var line mssGuideS = na
 var line mssGuideL = na
 var int lastMSSBar = na
 var int lastMSSDir = 0
+
+// Optional CISD markers (tiny, only when armed) — NOT trade signals
+if drawCISD and barOK and (cisdBull or cisdBear) and (na(lastCISDLbl) or bar_index - lastCISDLbl >= cisdGap)
+    bool armedSide = not cisdOnlyArmed or armS or armL
+    if armedSide
+        if cisdBull
+            label.new(bar_index, low, "·cisd", style=label.style_none, textcolor=color.new(cBuy, 40), size=size.tiny)
+        if cisdBear
+            label.new(bar_index, high, "·cisd", style=label.style_none, textcolor=color.new(cSell, 40), size=size.tiny)
+        lastCISDLbl := bar_index
 
 if array.size(hPx) > 0
     int i = array.size(hPx) - 1
@@ -656,8 +672,9 @@ scB = coreBuy ? int(f_score(false)) : 0
 
 flowSell = not useMTFFilter or bearV >= mtfNeed
 flowBuy  = not useMTFFilter or bullV >= mtfNeed
-htfSellOK = not blockOppHTF or htf != 1
-htfBuyOK  = not blockOppHTF or htf != -1
+// Block only when HTF opposes AND MTF majority also opposes (allows 1m scalps with MTF agreement)
+htfSellOK = not blockOppHTF or htf != 1 or bearV > bullV
+htfBuyOK  = not blockOppHTF or htf != -1 or bullV > bearV
 gapOK = (na(lastSig) or bar_index - lastSig >= cdBars) and (na(lockUntil) or bar_index > lockUntil)
 
 // Risk sanity for SL placement
@@ -764,7 +781,7 @@ if gateSell
     styleTag = ""
     if tagScalpSwing
         styleTag := htf == -1 and inPrem ? "SWING " : inSession ? "SCALP " : ""
-    prefix = isEliteSell ? "⚡ELITE SELL " : isStrongSell ? "◆STRONG SELL " : "SELL "
+    prefix = isEliteSell ? "⚡ QT ELITE SELL " : isStrongSell ? "◆ QT STRONG SELL " : "QT SELL "
     ictTxt = showICTTags ? "\n" + f_ictTag(true) + " ·" + str.tostring(ictSellHard) + "H/" + str.tostring(ictSellSoft) + "S" : ""
     label.new(bar_index, high, prefix + styleTag + f_grade(scS) + " (" + str.tostring(scS) + ")\n" + tier + " | MTF " + str.tostring(bearV) + "/5" + ictTxt, style=label.style_label_down, color=col, textcolor=color.white, size=sz)
     nS += 1
@@ -806,7 +823,7 @@ if gateBuy
     styleTagB = ""
     if tagScalpSwing
         styleTagB := htf == 1 and inDisc ? "SWING " : inSession ? "SCALP " : ""
-    prefixB = isEliteBuy ? "⚡ELITE BUY " : isStrongBuy ? "◆STRONG BUY " : "BUY "
+    prefixB = isEliteBuy ? "⚡ QT ELITE BUY " : isStrongBuy ? "◆ QT STRONG BUY " : "QT BUY "
     ictTxtB = showICTTags ? "\n" + f_ictTag(false) + " ·" + str.tostring(ictBuyHard) + "H/" + str.tostring(ictBuySoft) + "S" : ""
     label.new(bar_index, low, prefixB + styleTagB + f_grade(scB) + " (" + str.tostring(scB) + ")\n" + tierB + " | MTF " + str.tostring(bullV) + "/5" + ictTxtB, style=label.style_label_up, color=colB, textcolor=color.white, size=szB)
     nB += 1
@@ -885,7 +902,7 @@ if barstate.islast
     if na(dash)
         dash := table.new(position.top_right, 2, 14, bgcolor=color.new(#0B1220, 8), border_width=1, border_color=color.gray)
     table.cell(dash, 0, 0, "QT COMPLETE v2", text_color=color.white, text_size=size.small)
-    table.cell(dash, 1, 0, confirmClose ? "CLOSE-CONFIRM" : "LIVE", text_color=cStrong, text_size=size.small)
+    table.cell(dash, 1, 0, cleanChart ? "SIGNALS ONLY" : confirmClose ? "CLOSE-CONFIRM" : "LIVE", text_color=cStrong, text_size=size.small)
     table.cell(dash, 0, 1, "Struct", text_color=color.silver, text_size=size.tiny)
     table.cell(dash, 1, 1, structTrend == 1 ? "BULL" : structTrend == -1 ? "BEAR" : "—", text_color=structTrend == 1 ? cBuy : structTrend == -1 ? cSell : color.gray, text_size=size.tiny)
     table.cell(dash, 0, 2, "Impulse", text_color=color.silver, text_size=size.tiny)
