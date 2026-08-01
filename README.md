@@ -57,13 +57,17 @@ Default **Clean chart** hides ICT drawings so the chart is not flooded with CISD
 
 | Chart | Display mode |
 |-------|----------------|
-| 1m | `Strong+ only` + Clean chart ON |
+| 1m | `All + dim weak` + Clean chart ON + Auto-tune ON |
 | 5m | `All + dim weak` + Clean chart ON |
-| 15m | `All + dim weak` |
+| 15m | `Strong+ only` if you want fewer prints |
+
+You should see:
+- orange ERL lines
+- `ARMED↑/↓` when a sweep is waiting for MSS
+- **`QT BUY` / `QT SELL`** when entry triggers
+- `×filt` ghosts when a setup was blocked
 
 Alerts: prefer **QT STRONG** / **QT ELITE**.
-
-For maximum selectivity: keep reclaim ON, HTF+MTF block ON, display `Strong+ only`.
 
 ## Archive
 

@@ -18,12 +18,13 @@ indicator("QT Price — Complete", "QT", overlay=true, max_lines_count=500, max_
 
 // ── Core ───────────────────────────────────────────────────────────
 grp = "Core"
-pivLen   = input.int(5, "Pivot length", minval=2, maxval=20, group=grp)
+autoTune = input.bool(true, "Auto-tune for chart TF", group=grp, tooltip="1m/scalp: faster pivots, reclaim optional. Higher TF: stricter.")
+pivLenIn = input.int(4, "Pivot length", minval=2, maxval=20, group=grp)
 maxKeep  = input.int(15, "ERL levels per side", minval=3, maxval=40, group=grp)
-mssWait  = input.int(35, "Max bars sweep→MSS", minval=5, maxval=100, group=grp)
-minSwing = input.float(0.30, "Min swing (x ATR)", minval=0.05, step=0.05, group=grp)
-dispMin  = input.float(0.15, "Min MSS body (x ATR) 0=off", minval=0.0, step=0.05, group=grp)
-requireReclaim = input.bool(true, "Require ERL reclaim before MSS", group=grp, tooltip="ICT-correct: sweep → reclaim → then MSS. Off = more signals, more noise.")
+mssWait  = input.int(40, "Max bars sweep→MSS", minval=5, maxval=100, group=grp)
+minSwing = input.float(0.20, "Min swing (x ATR)", minval=0.05, step=0.05, group=grp)
+dispMin  = input.float(0.10, "Min MSS body (x ATR) 0=off", minval=0.0, step=0.05, group=grp)
+requireReclaimIn = input.bool(false, "Require ERL reclaim before MSS", group=grp, tooltip="OFF = more signals (recommended for 1m). ON = stricter ICT sequence.")
 confirmClose = input.bool(true, "Confirm signals on bar close", group=grp, tooltip="ON = non-repainting entries. OFF = earlier but can vanish mid-bar.")
 autoCD   = input.bool(true, "Auto cooldown by chart TF", group=grp)
 cooldown = input.int(5, "Manual cooldown bars", minval=0, maxval=40, group=grp)
@@ -33,9 +34,10 @@ cSell = input.color(#E23A44, "SELL", group=grp)
 cStrong = input.color(#FFD54F, "STRONG accent", group=grp)
 
 grpD = "Display"
-dispMode = input.string("Strong+ only", "Signal display", options=["All signals", "All + dim weak", "Strong+ only"], group=grpD)
-cleanChart = input.bool(true, "Clean chart (hide ICT drawings)", group=grpD, tooltip="ON = only real QT BUY/SELL labels + ERL/MSS guides. CISD/FVG/OB/LQ drawings stay off. ICT still scores in the background.")
-showGhost = input.bool(false, "Ghost impulse-blocked fades", group=grpD)
+dispMode = input.string("All + dim weak", "Signal display", options=["All signals", "All + dim weak", "Strong+ only"], group=grpD)
+cleanChart = input.bool(true, "Clean chart (hide ICT drawings)", group=grpD, tooltip="Hides CISD/FVG/OB/LQ drawings. Real QT BUY/SELL still print. ICT still scores in background.")
+showGhost = input.bool(true, "Show filtered setups (ghost)", group=grpD, tooltip="Shows ×filt when a core setup was blocked — proves the engine is alive.")
+showArmed = input.bool(true, "Show ARMED markers", group=grpD, tooltip="Small marker when sweep arms a side and waits for MSS.")
 showERLlbl = input.bool(false, "Label every ERL", group=grpD)
 showGuides = input.bool(true, "Dotted frozen MSS guide", group=grpD)
 showMTFpanel = input.bool(true, "Show MTF bias panel", group=grpD)
@@ -84,22 +86,22 @@ wOB     = input.int(7,  "Weight: Order Block", group=grpS)
 wLQZ    = input.int(6,  "Weight: Liquidity zone", group=grpS)
 wMSS    = input.int(6,  "Weight: fresh MSS context", group=grpS)
 
-strongScore = input.int(72, "STRONG min score", minval=50, maxval=100, group=grpS)
-eliteScore  = input.int(85, "ELITE min score", minval=60, maxval=100, group=grpS)
-strongMTF   = input.int(3, "STRONG min MTF votes", minval=1, maxval=5, group=grpS)
-normalScore = input.int(45, "NORMAL min score to print", minval=0, maxval=100, group=grpS)
-needStructForStrong = input.bool(true, "STRONG must match structure trend", group=grpS)
+strongScore = input.int(65, "STRONG min score", minval=50, maxval=100, group=grpS)
+eliteScore  = input.int(80, "ELITE min score", minval=60, maxval=100, group=grpS)
+strongMTF   = input.int(2, "STRONG min MTF votes", minval=1, maxval=5, group=grpS)
+normalScore = input.int(35, "NORMAL min score to print", minval=0, maxval=100, group=grpS)
+needStructForStrong = input.bool(false, "STRONG must match structure trend", group=grpS)
 needSessionStrong = input.bool(false, "STRONG only in killzone", group=grpS)
 eliteNeedICT = input.bool(true, "ELITE needs ≥2 hard ICT hits", group=grpS, tooltip="Hard hits = in FVG / fresh CISD / in OB / swept liquidity (near-zone alone does not count).")
-strongNeedReclaim = input.bool(true, "STRONG+ needs ERL reclaim", group=grpS)
+strongNeedReclaim = input.bool(false, "STRONG+ needs ERL reclaim", group=grpS)
 
 grpF = "Optional hard filters"
 useMTFFilter = input.bool(false, "Hard MTF vote filter", group=grpF)
 mtfNeed = input.int(2, "Hard MTF votes needed", minval=1, maxval=5, group=grpF)
-blockOppHTF = input.bool(true, "Hard block against HTF+MTF", group=grpF, tooltip="Blocks a side only when HTF opposes AND MTF majority also opposes. Scalps can still fire if MTF votes with you.")
+blockOppHTF = input.bool(false, "Hard block against HTF+MTF", group=grpF, tooltip="OFF by default so 1m scalps can print. Turn ON for stricter HTF alignment.")
 slLockBars = input.int(3, "Cooldown after SL (bars)", minval=0, maxval=30, group=grpF)
-minRiskATR = input.float(0.20, "Min SL distance (x ATR)", minval=0.05, step=0.05, group=grpF)
-maxRiskATR = input.float(2.50, "Max SL distance (x ATR)", minval=0.5, step=0.1, group=grpF)
+minRiskATR = input.float(0.12, "Min SL distance (x ATR)", minval=0.05, step=0.05, group=grpF)
+maxRiskATR = input.float(4.00, "Max SL distance (x ATR)", minval=0.5, step=0.1, group=grpF)
 
 htfTF = input.timeframe("15", "HTF bias TF")
 htfPiv = input.int(4, "HTF pivot", minval=2, maxval=12)
@@ -117,7 +119,10 @@ rrStrong = input.float(1.5, "TP R:R STRONG/ELITE", minval=1.0, step=0.1, group=g
 
 atr = ta.atr(14)
 volSma = ta.sma(volume, 20)
-cdBars = autoCD ? (timeframe.isintraday ? (timeframe.multiplier <= 1 ? 8 : timeframe.multiplier <= 5 ? 5 : 3) : 2) : cooldown
+isScalpTF = timeframe.isintraday and timeframe.multiplier <= 5
+pivLen = autoTune ? (timeframe.isintraday ? (timeframe.multiplier <= 1 ? 3 : timeframe.multiplier <= 5 ? 4 : pivLenIn) : math.max(pivLenIn, 5)) : pivLenIn
+requireReclaim = autoTune ? (isScalpTF ? false : requireReclaimIn) : requireReclaimIn
+cdBars = autoCD ? (timeframe.isintraday ? (timeframe.multiplier <= 1 ? 5 : timeframe.multiplier <= 5 ? 4 : 3) : 2) : cooldown
 barOK = not confirmClose or barstate.isconfirmed
 
 // Clean chart overrides ICT drawings (scoring still runs)
@@ -535,6 +540,18 @@ if armL and (na(mssBuyLvl) or (not na(erlL) and mssBuyLvl <= erlL))
     mssBuyLvl := na
     line.delete(mssGuideL)
 
+// Visual: valid arm just triggered (so chart is never empty/dead)
+var int lastArmLblS = na
+var int lastArmLblL = na
+justArmedS = armS and not na(mssSellLvl) and armSB == bar_index
+justArmedL = armL and not na(mssBuyLvl) and armLB == bar_index
+if showArmed and justArmedS and (na(lastArmLblS) or bar_index - lastArmLblS >= 3)
+    label.new(bar_index, high, "ARMED↓", style=label.style_label_down, color=color.new(cSell, 70), textcolor=color.white, size=size.tiny)
+    lastArmLblS := bar_index
+if showArmed and justArmedL and (na(lastArmLblL) or bar_index - lastArmLblL >= 3)
+    label.new(bar_index, low, "ARMED↑", style=label.style_label_up, color=color.new(cBuy, 70), textcolor=color.white, size=size.tiny)
+    lastArmLblL := bar_index
+
 if showGuides and armS and not na(mssSellLvl)
     line.delete(mssGuideS)
     mssGuideS := line.new(armSB, mssSellLvl, bar_index, mssSellLvl, color=color.new(cSell, 40), style=line.style_dotted)
@@ -709,7 +726,7 @@ f_tier(bool elite, bool strong) =>
     elite ? "ELITE" : strong ? "STRONG" : "NORMAL"
 
 f_grade(int sc) =>
-    sc >= 85 ? "A+" : sc >= 72 ? "A" : sc >= 58 ? "B" : sc >= 45 ? "C" : "D"
+    sc >= 80 ? "A+" : sc >= 65 ? "A" : sc >= 50 ? "B" : sc >= 35 ? "C" : "D"
 
 var int nB = 0
 var int nS = 0
@@ -902,7 +919,7 @@ if barstate.islast
     if na(dash)
         dash := table.new(position.top_right, 2, 14, bgcolor=color.new(#0B1220, 8), border_width=1, border_color=color.gray)
     table.cell(dash, 0, 0, "QT COMPLETE v2", text_color=color.white, text_size=size.small)
-    table.cell(dash, 1, 0, cleanChart ? "SIGNALS ONLY" : confirmClose ? "CLOSE-CONFIRM" : "LIVE", text_color=cStrong, text_size=size.small)
+    table.cell(dash, 1, 0, (autoTune and isScalpTF ? "SCALP " : "") + (cleanChart ? "CLEAN" : "FULL"), text_color=cStrong, text_size=size.small)
     table.cell(dash, 0, 1, "Struct", text_color=color.silver, text_size=size.tiny)
     table.cell(dash, 1, 1, structTrend == 1 ? "BULL" : structTrend == -1 ? "BEAR" : "—", text_color=structTrend == 1 ? cBuy : structTrend == -1 ? cSell : color.gray, text_size=size.tiny)
     table.cell(dash, 0, 2, "Impulse", text_color=color.silver, text_size=size.tiny)
