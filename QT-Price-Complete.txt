@@ -24,7 +24,10 @@ maxKeep  = input.int(15, "ERL levels per side", minval=3, maxval=40, group=grp)
 mssWaitIn = input.int(60, "Max bars sweep→MSS", minval=5, maxval=200, group=grp)
 minSwing = input.float(0.20, "Min swing (x ATR)", minval=0.05, step=0.05, group=grp)
 dispMin  = input.float(0.10, "Min MSS body (x ATR) 0=off", minval=0.0, step=0.05, group=grp)
-requireReclaimIn = input.bool(false, "Require ERL reclaim before MSS", group=grp, tooltip="OFF = more signals (recommended for 1m). ON = stricter ICT sequence.")
+requireReclaimIn = input.bool(false, "Require ERL reclaim before MSS", group=grp, tooltip="Only applies to MSS-break entries.")
+entryModeIn = input.string("Early reclaim", "Entry trigger", options=["Early reclaim", "MSS break", "Both"], group=grp, tooltip="Early reclaim = enter when price closes back through swept ERL (faster). MSS break = wait for structure shift (later).")
+maxExtATRIn = input.float(1.60, "Anti-chase max extension (x ATR)", minval=0.5, step=0.1, group=grp, tooltip="Block entries after price already ran too far from the sweep. Stops late STRONG chase signals.")
+entryWindowIn = input.int(12, "Max bars sweep→entry", minval=3, maxval=80, group=grp, tooltip="If no entry within this many bars after arm, cancel. Prevents late chase.")
 confirmClose = input.bool(true, "Confirm signals on bar close", group=grp, tooltip="ON = non-repainting entries. OFF = earlier but can vanish mid-bar.")
 autoCD   = input.bool(true, "Auto cooldown by chart TF", group=grp)
 cooldown = input.int(5, "Manual cooldown bars", minval=0, maxval=40, group=grp)
@@ -122,9 +125,12 @@ volSma = ta.sma(volume, 20)
 isScalpTF = timeframe.isintraday and timeframe.multiplier <= 5
 pivLen = autoTune ? (timeframe.isintraday ? (timeframe.multiplier <= 1 ? 3 : timeframe.multiplier <= 5 ? 4 : pivLenIn) : math.max(pivLenIn, 5)) : pivLenIn
 requireReclaim = autoTune ? (isScalpTF ? false : requireReclaimIn) : requireReclaimIn
+entryMode = autoTune and isScalpTF ? "Early reclaim" : entryModeIn
+maxExtATR = autoTune and isScalpTF ? math.min(maxExtATRIn, 1.60) : maxExtATRIn
+entryWindow = autoTune ? (timeframe.isintraday ? (timeframe.multiplier <= 1 ? 10 : timeframe.multiplier <= 5 ? 14 : entryWindowIn) : entryWindowIn) : entryWindowIn
 mssWait = autoTune ? (timeframe.isintraday ? (timeframe.multiplier <= 1 ? 90 : timeframe.multiplier <= 5 ? 70 : mssWaitIn) : mssWaitIn) : mssWaitIn
-mssLook = isScalpTF ? math.max(6, pivLen * 2) : math.max(10, pivLen * 4)
-cdBars = autoCD ? (timeframe.isintraday ? (timeframe.multiplier <= 1 ? 4 : timeframe.multiplier <= 5 ? 4 : 3) : 2) : cooldown
+mssLook = isScalpTF ? math.max(4, pivLen * 2) : math.max(10, pivLen * 4)
+cdBars = autoCD ? (timeframe.isintraday ? (timeframe.multiplier <= 1 ? 3 : timeframe.multiplier <= 5 ? 4 : 3) : 2) : cooldown
 barOK = not confirmClose or barstate.isconfirmed
 
 // Clean chart overrides ICT drawings (scoring still runs)
@@ -142,8 +148,6 @@ inSession = inKZ or inMacro
 netMove = close - close[impulseBars]
 upPush = netMove > impulseATR * atr or close > ta.highest(close, impulseBars)[1]
 downPush = netMove < -impulseATR * atr or close < ta.lowest(close, impulseBars)[1]
-sellIntoPump = useImpulseGuard and upPush
-buyIntoDump = useImpulseGuard and downPush
 wasUp = (close[3] - close[impulseBars + 3]) > impulseATR * atr
 wasDn = (close[impulseBars + 3] - close[3]) > impulseATR * atr
 coolForSell = wasUp and not upPush
@@ -556,10 +560,10 @@ var int lastArmLblS = na
 var int lastArmLblL = na
 justArmedS = armS and not na(mssSellLvl) and armSB == bar_index
 justArmedL = armL and not na(mssBuyLvl) and armLB == bar_index
-if showArmed and justArmedS and (na(lastArmLblS) or bar_index - lastArmLblS >= 3)
+if showArmed and justArmedS and (na(lastArmLblS) or bar_index - lastArmLblS >= 8)
     label.new(bar_index, high, "ARMED↓", style=label.style_label_down, color=color.new(cSell, 70), textcolor=color.white, size=size.tiny)
     lastArmLblS := bar_index
-if showArmed and justArmedL and (na(lastArmLblL) or bar_index - lastArmLblL >= 3)
+if showArmed and justArmedL and (na(lastArmLblL) or bar_index - lastArmLblL >= 8)
     label.new(bar_index, low, "ARMED↑", style=label.style_label_up, color=color.new(cBuy, 70), textcolor=color.white, size=size.tiny)
     lastArmLblL := bar_index
 
@@ -590,21 +594,33 @@ sweepDepthS = armS ? (nz(swHi) - nz(mssSellLvl)) / atr : 0.0
 sweepDepthB = armL ? (nz(mssBuyLvl) - nz(swLo)) / atr : 0.0
 volOK = nz(volSma) > 0 ? volume / volSma : 1.0
 
+// When armed after a sweep, do not block that side as "fading the impulse"
+// (waiting for impulse flip was a top cause of late STRONG prints)
+sellIntoPump = useImpulseGuard and upPush and not armS
+buyIntoDump = useImpulseGuard and downPush and not armL
+
 reclaimOK_S = not requireReclaim or recS
 reclaimOK_L = not requireReclaim or recL
 
-coreSell = armS and not na(mssSellLvl) and close < mssSellLvl and dispOK and reclaimOK_S and barOK
-coreBuy  = armL and not na(mssBuyLvl) and close > mssBuyLvl and dispOK and reclaimOK_L and barOK
+// Anti-chase: price already ran too far from sweep extreme → too late
+extSell = armS ? (nz(swHi) - close) / math.max(atr, syminfo.mintick) : 0.0
+extBuy  = armL ? (close - nz(swLo)) / math.max(atr, syminfo.mintick) : 0.0
+notLateS = extSell <= maxExtATR
+notLateL = extBuy <= maxExtATR
+inWinEarlyS = armS and bar_index - armSB <= entryWindow
+inWinEarlyL = armL and bar_index - armLB <= entryWindow
+inWinMssS = armS and bar_index - armSB <= mssWait
+inWinMssL = armL and bar_index - armLB <= mssWait
 
-// Opposite core cancels the other arm (same-bar conflict resolved later by score)
-if armS and coreBuy
+// Expire early-only arms that missed the reclaim window
+if armS and bar_index - armSB > entryWindow and entryMode == "Early reclaim"
     armS := false
     recS := false
     swHi := na
     erlS := na
     mssSellLvl := na
     line.delete(mssGuideS)
-if armL and coreSell
+if armL and bar_index - armLB > entryWindow and entryMode == "Early reclaim"
     armL := false
     recL := false
     swLo := na
@@ -612,8 +628,41 @@ if armL and coreSell
     mssBuyLvl := na
     line.delete(mssGuideL)
 
-coreSell := armS and not na(mssSellLvl) and close < mssSellLvl and dispOK and reclaimOK_S and barOK
-coreBuy  := armL and not na(mssBuyLvl) and close > mssBuyLvl and dispOK and reclaimOK_L and barOK
+useEarly = entryMode == "Early reclaim" or entryMode == "Both"
+useMSS = entryMode == "MSS break" or entryMode == "Both"
+
+// EARLY: sweep → close back through ERL (rejection). Much sooner than full MSS.
+earlySell = useEarly and armS and recS and not na(erlS) and close < erlS and close < open and dispOK and barOK and notLateS and inWinEarlyS
+earlyBuy  = useEarly and armL and recL and not na(erlL) and close > erlL and close > open and dispOK and barOK and notLateL and inWinEarlyL
+
+// CONFIRM: classic MSS break (also anti-chase gated so it cannot print after the move is gone)
+mssSell = useMSS and armS and not na(mssSellLvl) and close < mssSellLvl and dispOK and reclaimOK_S and barOK and notLateS and inWinMssS
+mssBuy  = useMSS and armL and not na(mssBuyLvl) and close > mssBuyLvl and dispOK and reclaimOK_L and barOK and notLateL and inWinMssL
+
+coreSell = earlySell or mssSell
+coreBuy  = earlyBuy or mssBuy
+entryEarlyS = earlySell
+entryEarlyL = earlyBuy
+
+// Opposite core cancels the other arm
+if armS and coreBuy
+    armS := false
+    recS := false
+    swHi := na
+    erlS := na
+    mssSellLvl := na
+    line.delete(mssGuideS)
+    coreSell := false
+    entryEarlyS := false
+if armL and coreSell
+    armL := false
+    recL := false
+    swLo := na
+    erlL := na
+    mssBuyLvl := na
+    line.delete(mssGuideL)
+    coreBuy := false
+    entryEarlyL := false
 
 if coreSell
     lastMSSBar := bar_index
@@ -622,8 +671,8 @@ if coreBuy
     lastMSSBar := bar_index
     lastMSSDir := 1
 
-freshMSSSell = lastMSSDir == -1 and not na(lastMSSBar) and bar_index - lastMSSBar <= 3
-freshMSSBuy  = lastMSSDir == 1 and not na(lastMSSBar) and bar_index - lastMSSBar <= 3
+freshMSSSell = (not entryEarlyS and coreSell) or (lastMSSDir == -1 and not na(lastMSSBar) and bar_index - lastMSSBar <= 3)
+freshMSSBuy  = (not entryEarlyL and coreBuy) or (lastMSSDir == 1 and not na(lastMSSBar) and bar_index - lastMSSBar <= 3)
 
 // Soft ICT (scoring) vs hard ICT (ELITE gate)
 ictSellSoft = (inBearFVG or bearFVG ? 1 : 0) + (freshCISDBear or cisdBear ? 1 : 0) + (inBearOB ? 1 : 0) + (sweptBuyLQ or nearBuylLQ ? 1 : 0)
@@ -631,7 +680,7 @@ ictBuySoft  = (inBullFVG or bullFVG ? 1 : 0) + (freshCISDBull or cisdBull ? 1 : 
 ictSellHard = (inBearFVG or bearFVG ? 1 : 0) + (freshCISDBear or cisdBear ? 1 : 0) + (inBearOB ? 1 : 0) + (sweptBuyLQ ? 1 : 0)
 ictBuyHard  = (inBullFVG or bullFVG ? 1 : 0) + (freshCISDBull or cisdBull ? 1 : 0) + (inBullOB ? 1 : 0) + (sweptSellLQ ? 1 : 0)
 
-f_ictTag(bool isSell) =>
+f_ictTag(bool isSell, bool early) =>
     string t = ""
     if isSell
         if inBearFVG or bearFVG
@@ -644,7 +693,7 @@ f_ictTag(bool isSell) =>
             t += "LQ↓ "
         else if nearBuylLQ
             t += "LQ~ "
-        t += "MSS"
+        t += early ? "EARLY" : "MSS"
     else
         if inBullFVG or bullFVG
             t += "FVG "
@@ -656,7 +705,7 @@ f_ictTag(bool isSell) =>
             t += "LQ↑ "
         else if nearSellLQ
             t += "LQ~ "
-        t += "MSS"
+        t += early ? "EARLY" : "MSS"
     t
 
 // ── Strength score ─────────────────────────────────────────────────
@@ -721,10 +770,13 @@ baseBuyRaw  = coreBuy and not buyIntoDump and flowBuy and htfBuyOK and scB >= no
 baseSell = baseSellRaw and not (baseBuyRaw and scB > scS)
 baseBuy  = baseBuyRaw and not (baseSellRaw and scS >= scB)
 
-isStrongSell = baseSell and scS >= strongScore and bearV >= strongMTF and (not needStructForStrong or structTrend == -1) and (not needSessionStrong or inSession) and (not strongNeedReclaim or recS)
-isStrongBuy  = baseBuy and scB >= strongScore and bullV >= strongMTF and (not needStructForStrong or structTrend == 1) and (not needSessionStrong or inSession) and (not strongNeedReclaim or recL)
-isEliteSell = isStrongSell and scS >= eliteScore and (recS or coolForSell) and (not eliteNeedICT or ictSellHard >= 2)
-isEliteBuy  = isStrongBuy and scB >= eliteScore and (recL or coolForBuy) and (not eliteNeedICT or ictBuyHard >= 2)
+// Early entries should not wait for heavy MTF pile-up (that only happens after the move)
+mtfNeedStrongS = entryEarlyS ? 1 : strongMTF
+mtfNeedStrongB = entryEarlyL ? 1 : strongMTF
+isStrongSell = baseSell and scS >= strongScore and bearV >= mtfNeedStrongS and (not needStructForStrong or structTrend == -1) and (not needSessionStrong or inSession) and (not strongNeedReclaim or recS)
+isStrongBuy  = baseBuy and scB >= strongScore and bullV >= mtfNeedStrongB and (not needStructForStrong or structTrend == 1) and (not needSessionStrong or inSession) and (not strongNeedReclaim or recL)
+isEliteSell = isStrongSell and scS >= eliteScore and (recS or coolForSell) and (not eliteNeedICT or ictSellHard >= 2) and notLateS
+isEliteBuy  = isStrongBuy and scB >= eliteScore and (recL or coolForBuy) and (not eliteNeedICT or ictBuyHard >= 2) and notLateL
 
 showStrongOnly = dispMode == "Strong+ only"
 dimWeak = dispMode == "All + dim weak"
@@ -821,9 +873,10 @@ if gateSell
     styleTag = ""
     if tagScalpSwing
         styleTag := htf == -1 and inPrem ? "SWING " : inSession ? "SCALP " : ""
+    timingTag = entryEarlyS ? "EARLY " : "MSS "
     prefix = isEliteSell ? "⚡ QT ELITE SELL " : isStrongSell ? "◆ QT STRONG SELL " : "QT SELL "
-    ictTxt = showICTTags ? "\n" + f_ictTag(true) + " ·" + str.tostring(ictSellHard) + "H/" + str.tostring(ictSellSoft) + "S" : ""
-    label.new(bar_index, high, prefix + styleTag + f_grade(scS) + " (" + str.tostring(scS) + ")\n" + tier + " | MTF " + str.tostring(bearV) + "/5" + ictTxt, style=label.style_label_down, color=col, textcolor=color.white, size=sz)
+    ictTxt = showICTTags ? "\n" + f_ictTag(true, entryEarlyS) + " ·" + str.tostring(ictSellHard) + "H/" + str.tostring(ictSellSoft) + "S" : ""
+    label.new(bar_index, high, prefix + timingTag + styleTag + f_grade(scS) + " (" + str.tostring(scS) + ")\n" + tier + " | MTF " + str.tostring(bearV) + "/5" + ictTxt, style=label.style_label_down, color=col, textcolor=color.white, size=sz)
     nS += 1
     if isStrongSell or isEliteSell
         nStrong += 1
@@ -847,7 +900,7 @@ if gateSell
         trdTP := tp
         trdEn := en
     if isStrongSell or isEliteSell
-        alert("QT " + tier + " SELL " + str.tostring(scS) + " " + f_ictTag(true), alert.freq_once_per_bar_close)
+        alert("QT " + tier + " SELL " + str.tostring(scS) + " " + f_ictTag(true, entryEarlyS), alert.freq_once_per_bar_close)
     armS := false
     recS := false
     swHi := na
@@ -863,9 +916,10 @@ if gateBuy
     styleTagB = ""
     if tagScalpSwing
         styleTagB := htf == 1 and inDisc ? "SWING " : inSession ? "SCALP " : ""
+    timingTagB = entryEarlyL ? "EARLY " : "MSS "
     prefixB = isEliteBuy ? "⚡ QT ELITE BUY " : isStrongBuy ? "◆ QT STRONG BUY " : "QT BUY "
-    ictTxtB = showICTTags ? "\n" + f_ictTag(false) + " ·" + str.tostring(ictBuyHard) + "H/" + str.tostring(ictBuySoft) + "S" : ""
-    label.new(bar_index, low, prefixB + styleTagB + f_grade(scB) + " (" + str.tostring(scB) + ")\n" + tierB + " | MTF " + str.tostring(bullV) + "/5" + ictTxtB, style=label.style_label_up, color=colB, textcolor=color.white, size=szB)
+    ictTxtB = showICTTags ? "\n" + f_ictTag(false, entryEarlyL) + " ·" + str.tostring(ictBuyHard) + "H/" + str.tostring(ictBuySoft) + "S" : ""
+    label.new(bar_index, low, prefixB + timingTagB + styleTagB + f_grade(scB) + " (" + str.tostring(scB) + ")\n" + tierB + " | MTF " + str.tostring(bullV) + "/5" + ictTxtB, style=label.style_label_up, color=colB, textcolor=color.white, size=szB)
     nB += 1
     if isStrongBuy or isEliteBuy
         nStrong += 1
@@ -889,7 +943,7 @@ if gateBuy
         trdTP := tp
         trdEn := en
     if isStrongBuy or isEliteBuy
-        alert("QT " + tierB + " BUY " + str.tostring(scB) + " " + f_ictTag(false), alert.freq_once_per_bar_close)
+        alert("QT " + tierB + " BUY " + str.tostring(scB) + " " + f_ictTag(false, entryEarlyL), alert.freq_once_per_bar_close)
     armL := false
     recL := false
     swLo := na
@@ -942,7 +996,7 @@ if barstate.islast
     if na(dash)
         dash := table.new(position.top_right, 2, 14, bgcolor=color.new(#0B1220, 8), border_width=1, border_color=color.gray)
     table.cell(dash, 0, 0, "QT COMPLETE v2", text_color=color.white, text_size=size.small)
-    table.cell(dash, 1, 0, (autoTune and isScalpTF ? "SCALP " : "") + (cleanChart ? "CLEAN" : "FULL"), text_color=cStrong, text_size=size.small)
+    table.cell(dash, 1, 0, (entryMode == "Early reclaim" ? "EARLY " : entryMode == "Both" ? "BOTH " : "MSS ") + (cleanChart ? "CLEAN" : "FULL"), text_color=cStrong, text_size=size.small)
     table.cell(dash, 0, 1, "Struct", text_color=color.silver, text_size=size.tiny)
     table.cell(dash, 1, 1, structTrend == 1 ? "BULL" : structTrend == -1 ? "BEAR" : "—", text_color=structTrend == 1 ? cBuy : structTrend == -1 ? cSell : color.gray, text_size=size.tiny)
     table.cell(dash, 0, 2, "Impulse", text_color=color.silver, text_size=size.tiny)
