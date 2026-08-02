@@ -215,7 +215,6 @@ f_new_box(_topTime, _botTime, _top, _bot, _dir) =>
         array.push(drDir, _dir)
         array.push(drLive, true)
         array.push(drCreatedBar, bar_index)
-        lastDRBar := bar_index
         f_trim_dr()
         created := true
     [created, eqOut]
@@ -251,6 +250,7 @@ f_cisd_near(_price) =>
 f_new_cisd(_x1, _price, _dir) =>
     bool coolOK = na(lastCISDBar) or bar_index - lastCISDBar >= cisdCooldown
     bool notDup = not f_cisd_near(_price)
+    bool made = false
     if coolOK and notDup and not na(_price)
         color liqCol = showLiquidityZone ? liqZoneColor : color.new(color.white, 100)
         line liqLine = line.new(_x1, _price, bar_index, _price, xloc=xloc.bar_index, extend=extend.right, color=liqCol, width=2, style=liqZoneStyle)
@@ -262,8 +262,9 @@ f_new_cisd(_x1, _price, _dir) =>
         array.push(cisdDir, _dir)
         array.push(cisdLive, true)
         array.push(cisdCreatedBar, bar_index)
-        lastCISDBar := bar_index
         f_trim_cisd()
+        made := true
+    made
 
 // ── Chart TF structure ─────────────────────────────────────────────
 ph = ta.pivothigh(high, left, right)
@@ -327,14 +328,16 @@ bearImpulseOK = not na(impulseHigh) and not na(lastSL) and (impulseHigh - lastSL
 
 if mssPlus and preBOSDir == -1 and not na(trkLow) and bullImpulseOK
     if not na(lastSH)
-        f_new_cisd(trkLowBar, lastSH, 1)
+        if f_new_cisd(trkLowBar, lastSH, 1)
+            lastCISDBar := bar_index
     trkLow := na
     trkLowBar := na
     impulseLow := na
 
 if mssMinus and preBOSDir == 1 and not na(trkHigh) and bearImpulseOK
     if not na(lastSL)
-        f_new_cisd(trkHighBar, lastSL, -1)
+        if f_new_cisd(trkHighBar, lastSL, -1)
+            lastCISDBar := bar_index
     trkHigh := na
     trkHighBar := na
     impulseHigh := na
@@ -508,6 +511,7 @@ if newDR
     lastDREvent := htfDREvent
     [drCreated, drEqNew] = f_new_box(htfDRTopTime, htfDRBotTime, htfDRTop, htfDRBot, htfDRDir)
     if drCreated
+        lastDRBar := bar_index
         activeDRTop := htfDRTop
         activeDRBot := htfDRBot
         activeDREQ := drEqNew
