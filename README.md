@@ -1,42 +1,52 @@
-# QT Price — Complete
+# Orca — DR & ERL Accurate (v2.3)
 
-Single-file TradingView Pine Script (v6) for ICT-style confluence trading.
+The recommended script. Built on your best **Accurate v2.1** engine (Dealing Ranges + MTF ERL + clean CISD), with quieter defaults for 1m gold and **visible ORCA BUY / SELL labels**.
 
 ## Use this file
 
-**`QT-Price-Complete.txt`** — paste into TradingView → Pine Editor → Add to chart.
+**`Orca-DR-ERL-Accurate.txt`** → TradingView Pine Editor → Add to chart.
 
-Remove every other QT / Sniper / Signal / PRO / Orca indicator from the chart. One script only.
+1. Remove old Orca / QT / other structure overlays from the chart first.
+2. Paste v2.3 and **Add to chart** (or re-add) so inputs reset.
+3. Confirm the status table says **ORCA+ v2.3**.
+4. Look for **`ORCA BUY` / `ORCA SELL`** labels and S/B triangles — not the old tiny `MSS +/-` text.
 
-## What’s inside
+## What it does
 
-| Layer | What it does |
-|--------|----------------|
-| **Core** | ERL sweep → frozen MSS entry |
-| **Trend Guard** | Blocks fading into active impulse |
-| **Strength** | NORMAL / ◆STRONG / ⚡ELITE scoring |
-| **FVG** | Fair Value Gaps (draw + score) |
-| **CISD** | Change in State of Delivery |
-| **MSS** | Market Structure Shift (core + score weight) |
-| **Order Blocks** | Last opposing candle before displacement |
-| **Liquidity** | Equal highs/lows zones + sweep context |
-| **MTF** | Multi-timeframe bias panel |
-| **SL/TP** | On-chart R:R + win-rate dashboard |
+| Layer | Role |
+|--------|------|
+| **HTF Dealing Range** | Premium / Discount / EQ from 15m (default) MSS |
+| **Chart structure** | MSS **lines** (BOS optional; MSS text labels OFF by default) |
+| **CISD** | Only after real opposite impulse + MSS |
+| **MTF ERL** | 15m + 1H liquidity by default (1m/5m off) |
+| **ORCA BUY / SELL** | Trade labels when zone aligns + MSS / post-MSS confirm / CISD / ERL rejection |
 
-## Recommended settings
+MSS dashed lines = structure only. **ORCA BUY / ORCA SELL** = entries.
 
-| Chart | Display mode |
-|-------|----------------|
-| 1m | `Strong+ only` |
-| 5m | `All + dim weak` |
-| 15m | `All + dim weak` |
+## Why v2.2 showed only lines
 
-Alerts: prefer **QT STRONG** / **QT ELITE**.
+1. Hundreds of tiny `MSS +/-` labels filled TradingView’s **500-label cap**, so new `ORCA BUY/SELL` labels never drew.
+2. Signal gates required a same-bar body + exact MSS/CISD/ERL hit — too rare on 1m.
+3. After a dealing range mitigated, DR bias cleared to 0 → Align stuck on **wait** even in PREMIUM/DISCOUNT.
+
+## v2.3 fixes
+
+- **MSS/BOS text labels OFF** by default (lines stay) — frees label slots for ORCA signals
+- Remembers last DR bias after mitigation (Align works)
+- Signals on MSS in-zone, plus confirming candles for N bars after MSS
+- Softer body gate on MSS bars; shorter cooldown
+- Caps how many ORCA labels are kept
+- Status table: **ORCA+ v2.3**
+
+## Suggested 1m XAU settings
+
+Keep defaults. If you want the old MSS +/- text back: enable **Show MSS/BOS text labels** (may crowd out signals again).
 
 ## Archive
 
-Older experiments (Elite, PRO v2.x, Sniper, Signal, Orca) live under `archive/` for reference only.
+- `archive/Orca-DR-ERL-Accurate-v2.1.*` — your previous best (unchanged)
+- `QT-Price-Complete.*` — separate confluence experiment (not required)
 
 ## Disclaimer
 
-Educational / research tooling. No win-rate is guaranteed. Always validate on your symbol and timeframe.
+Educational / research tooling. Validate on your symbol and timeframe.
