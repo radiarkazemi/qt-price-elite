@@ -1,6 +1,6 @@
 //@version=6
 // ═══════════════════════════════════════════════════════════════════
-//  Orca — Dealing Range & ERL Liquidity  ACCURATE v2.2
+//  Orca — Dealing Range & ERL Liquidity  ACCURATE v2.3
 //
 //  Based on your best v2.1 (kept intact), plus noise/accuracy upgrades:
 //    • Quiet mode defaults for 1m gold (MSS-only structure, fewer ERLs)
@@ -10,6 +10,8 @@
 //    • Optional BOS hide — keep MSS only
 //    • Circles OFF by default (biggest visual noise source)
 //    • ORCA BUY / SELL labels from DR zone + MSS/CISD/ERL confluence
+//  v2.3: signals actually print — MSS text labels OFF (frees label slots),
+//        DR bias remembered after mitigate, MSS window + softer body gate
 // ═══════════════════════════════════════════════════════════════════
 indicator("Orca — DR & ERL Accurate", shorttitle="Orca+", overlay=true, max_boxes_count=500, max_lines_count=500, max_labels_count=500, max_bars_back=2000)
 
@@ -20,6 +22,8 @@ breakType       = input.string("Close (Body)", "Break Confirmation", options=["W
 showMSSLines    = input.bool(true, "Show MSS Lines", group=grpStruct)
 showBOSLines    = input.bool(false, "Show BOS Lines (noisy)", group=grpStruct,
      tooltip = "OFF recommended on 1m. BOS spam is the #1 chart clutter source.")
+showStructLabels = input.bool(false, "Show MSS/BOS text labels", group=grpStruct,
+     tooltip = "OFF by default. Those tiny MSS +/- labels eat the 500-label budget so ORCA BUY/SELL never appear.")
 bosColor        = input.color(color.yellow, "BOS Color", group=grpStruct)
 mssColor        = input.color(color.aqua, "MSS Color", group=grpStruct)
 structWidth     = input.int(2, "Line Width", minval=1, maxval=5, group=grpStruct)
@@ -87,11 +91,16 @@ maxERL    = input.int(12, "Max Active ERL Levels", minval=5, maxval=150, group=g
 
 grpSig = "Trade Signals (labels)"
 showSignals   = input.bool(true, "Show ORCA BUY / SELL labels", group=grpSig,
-     tooltip = "Confluence signals: DR zone alignment + MSS/CISD/ERL rejection.")
+     tooltip = "Prints ORCA BUY/SELL when zone + structure MSS/CISD/ERL align.")
 showMarkers   = input.bool(true, "Plot triangle markers", group=grpSig)
-sigNeedZone   = input.bool(true, "Require Premium/Discount zone", group=grpSig)
-sigCooldown   = input.int(8, "Signal cooldown bars", minval=1, maxval=50, group=grpSig)
-sigMinBody    = input.float(0.35, "Min signal body fraction", minval=0.0, maxval=1.0, step=0.05, group=grpSig)
+sigNeedZone   = input.bool(true, "Require Premium/Discount zone", group=grpSig,
+     tooltip = "Sell needs PREMIUM (+ bear bias). Buy needs DISCOUNT (+ bull bias).")
+sigMssWindow  = input.int(6, "Bars after MSS still valid", minval=0, maxval=30, group=grpSig,
+     tooltip = "After an MSS, confirming candles in-zone can still print a signal.")
+sigCooldown   = input.int(5, "Signal cooldown bars", minval=1, maxval=50, group=grpSig)
+sigMinBody    = input.float(0.15, "Min signal body fraction", minval=0.0, maxval=1.0, step=0.05, group=grpSig,
+     tooltip = "MSS event bars ignore this. Lower = more labels.")
+maxSigLabels  = input.int(40, "Max ORCA signal labels kept", minval=5, maxval=100, group=grpSig)
 cBuySig       = input.color(#1E6BD6, "BUY color", group=grpSig)
 cSellSig      = input.color(#E23A44, "SELL color", group=grpSig)
 
@@ -362,7 +371,8 @@ if bullBOS
     bool drawIt = isMSS ? showMSSLines : showBOSLines
     if drawIt
         line.new(lastSHBar, lastSH, bar_index, lastSH, xloc=xloc.bar_index, extend=extend.none, color=col, width=structWidth, style=isMSS ? line.style_dashed : line.style_dotted)
-        label.new(int(math.round((lastSHBar + bar_index) / 2.0)), lastSH, isMSS ? "MSS +" : "BOS +", style=label.style_label_down, size=textSize, textcolor=col, color=color.new(color.black, 100))
+        if showStructLabels
+            label.new(int(math.round((lastSHBar + bar_index) / 2.0)), lastSH, isMSS ? "MSS +" : "BOS +", style=label.style_label_down, size=textSize, textcolor=col, color=color.new(color.black, 100))
     brokenSHBar := lastSHBar
     structureDir := 1
     lastBOSDir := 1
@@ -378,7 +388,8 @@ if bearBOS
     bool drawIt2 = isMSS ? showMSSLines : showBOSLines
     if drawIt2
         line.new(lastSLBar, lastSL, bar_index, lastSL, xloc=xloc.bar_index, extend=extend.none, color=col2, width=structWidth, style=isMSS ? line.style_dashed : line.style_dotted)
-        label.new(int(math.round((lastSLBar + bar_index) / 2.0)), lastSL, isMSS ? "MSS -" : "BOS -", style=label.style_label_up, size=textSize, textcolor=col2, color=color.new(color.black, 100))
+        if showStructLabels
+            label.new(int(math.round((lastSLBar + bar_index) / 2.0)), lastSL, isMSS ? "MSS -" : "BOS -", style=label.style_label_up, size=textSize, textcolor=col2, color=color.new(color.black, 100))
     brokenSLBar := lastSLBar
     structureDir := -1
     lastBOSDir := -1
@@ -539,11 +550,17 @@ if array.size(drDir) > 0
         activeDREQ := (activeDRTop + activeDRBot) / 2.0
         activeDRDir := array.get(drDir, lastI)
 
+// Keep last DR bias after the range is mitigated (EQ can still guide zone)
+var int lastKnownDRDir = 0
+if activeDRDir != 0
+    lastKnownDRDir := activeDRDir
+effDRDir = activeDRDir != 0 ? activeDRDir : lastKnownDRDir
+
 inPremium  = not na(activeDREQ) and close > activeDREQ
 inDiscount = not na(activeDREQ) and close < activeDREQ
-// Alignment: buy ideas in discount of bull DR / sell ideas in premium of bear DR
-alignedLong  = activeDRDir == 1 and inDiscount
-alignedShort = activeDRDir == -1 and inPremium
+// Alignment: buy in discount with bull bias / sell in premium with bear bias
+alignedLong  = effDRDir == 1 and inDiscount
+alignedShort = effDRDir == -1 and inPremium
 softBuy  = alignedLong or (inDiscount and structureDir == 1)
 softSell = alignedShort or (inPremium and structureDir == -1)
 
@@ -646,8 +663,17 @@ if nERL > 0
             label.set_x(array.get(erlLabel, i), bar_index)
 
 // ── Trade signals (labels) — DR zone + MSS / CISD / ERL confluence ─
-freshBullCISD = not na(lastBullCISDBar) and bar_index - lastBullCISDBar <= 2
-freshBearCISD = not na(lastBearCISDBar) and bar_index - lastBearCISDBar <= 2
+var int lastMssPlusBar = na
+var int lastMssMinusBar = na
+if mssPlus
+    lastMssPlusBar := bar_index
+if mssMinus
+    lastMssMinusBar := bar_index
+
+freshBullCISD = not na(lastBullCISDBar) and bar_index - lastBullCISDBar <= 3
+freshBearCISD = not na(lastBearCISDBar) and bar_index - lastBearCISDBar <= 3
+mssBuyWindow  = not na(lastMssPlusBar) and bar_index - lastMssPlusBar <= sigMssWindow
+mssSellWindow = not na(lastMssMinusBar) and bar_index - lastMssMinusBar <= sigMssWindow
 
 erlSweepSell = false
 erlSweepBuy = false
@@ -660,35 +686,52 @@ if array.size(erlPrice) > 0
         if not isH and low < lvl and close > lvl
             erlSweepBuy := true
 
-confirmSell = mssMinus or freshBearCISD or erlSweepSell
-confirmBuy  = mssPlus or freshBullCISD or erlSweepBuy
+// Continuation candle inside the post-MSS window
+contSell = mssSellWindow and not mssMinus and close < open and close < close[1]
+contBuy  = mssBuyWindow and not mssPlus and close > open and close > close[1]
+
+confirmSell = mssMinus or freshBearCISD or erlSweepSell or contSell
+confirmBuy  = mssPlus or freshBullCISD or erlSweepBuy or contBuy
 rng = math.max(high - low, syminfo.mintick)
 bodyFrac = math.abs(close - open) / rng
-bodyOK = bodyFrac >= sigMinBody
-zoneOK_S = not sigNeedZone or softSell
-zoneOK_B = not sigNeedZone or softBuy
+// MSS event bars always pass body gate (structure break is the signal)
+bodyOK = mssPlus or mssMinus or bodyFrac >= sigMinBody
+zoneOK_S = not sigNeedZone or softSell or (inPremium and (effDRDir == -1 or structureDir == -1))
+zoneOK_B = not sigNeedZone or softBuy or (inDiscount and (effDRDir == 1 or structureDir == 1))
+// Candle direction: MSS break itself counts even if wick-heavy
+candleSell = close < open or mssMinus or (erlSweepSell and close <= open)
+candleBuy  = close > open or mssPlus or (erlSweepBuy and close >= open)
 
 var int lastSigBar = na
 var int nBuy = 0
 var int nSell = 0
+var array<label> sigLabels = array.new<label>()
 gapOK = na(lastSigBar) or bar_index - lastSigBar >= sigCooldown
 barOK = barstate.isconfirmed
 
-orcaSell = showSignals and zoneOK_S and confirmSell and close < open and bodyOK and gapOK and barOK
-orcaBuy  = showSignals and zoneOK_B and confirmBuy and close > open and bodyOK and gapOK and barOK
-// Same-bar conflict: prefer side matching structure
+orcaSell = showSignals and zoneOK_S and confirmSell and candleSell and bodyOK and gapOK and barOK
+orcaBuy  = showSignals and zoneOK_B and confirmBuy and candleBuy and bodyOK and gapOK and barOK
+// Same-bar conflict: prefer side matching structure / DR
 if orcaSell and orcaBuy
-    if structureDir == 1
+    if structureDir == 1 or effDRDir == 1
         orcaSell := false
     else
         orcaBuy := false
 
+f_trim_sig_labels() =>
+    if array.size(sigLabels) > maxSigLabels
+        label.delete(array.shift(sigLabels))
+
 if orcaSell
-    label.new(bar_index, high, "ORCA SELL", style=label.style_label_down, color=cSellSig, textcolor=color.white, size=size.normal)
+    label lbS = label.new(bar_index, high, "ORCA SELL", style=label.style_label_down, color=cSellSig, textcolor=color.white, size=size.normal)
+    array.push(sigLabels, lbS)
+    f_trim_sig_labels()
     lastSigBar := bar_index
     nSell += 1
 if orcaBuy
-    label.new(bar_index, low, "ORCA BUY", style=label.style_label_up, color=cBuySig, textcolor=color.white, size=size.normal)
+    label lbB = label.new(bar_index, low, "ORCA BUY", style=label.style_label_up, color=cBuySig, textcolor=color.white, size=size.normal)
+    array.push(sigLabels, lbB)
+    f_trim_sig_labels()
     lastSigBar := bar_index
     nBuy += 1
 
@@ -707,7 +750,7 @@ var table st = na
 if barstate.islast
     if na(st)
         st := table.new(position.bottom_left, 2, 6, bgcolor=color.new(#0B1220, 12), border_width=1, border_color=color.gray)
-    table.cell(st, 0, 0, "ORCA+ v2.2", text_color=color.white, text_size=size.small)
+    table.cell(st, 0, 0, "ORCA+ v2.3", text_color=color.white, text_size=size.small)
     table.cell(st, 1, 0, quietMode ? "QUIET" : drSourceTF + " DR", text_color=color.orange, text_size=size.small)
     table.cell(st, 0, 1, "Struct", text_color=color.silver, text_size=size.tiny)
     table.cell(st, 1, 1, biasTxt, text_color=structureDir == 1 ? color.lime : structureDir == -1 ? color.red : color.gray, text_size=size.tiny)
