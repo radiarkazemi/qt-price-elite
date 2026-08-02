@@ -16,6 +16,9 @@ Use **one** structure/DR script on the chart. Remove QT / old Orca / Sniper over
 | **Chart structure** | MSS lines (BOS optional — noisy on 1m) |
 | **CISD** | Only after real opposite impulse + MSS |
 | **MTF ERL** | 15m + 1H liquidity by default (1m/5m off) |
+| **ORCA BUY / SELL** | Labels when zone aligns + MSS/CISD/ERL rejection |
+
+Look for **`ORCA BUY`** / **`ORCA SELL`** labels (and S/B triangles). MSS lines alone are structure, not entries.
 
 ## v2.2 noise / accuracy upgrades (on top of v2.1)
 
