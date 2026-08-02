@@ -9,7 +9,7 @@
 //    • Stronger min swing / min DR height defaults
 //    • Optional BOS hide — keep MSS only
 //    • Circles OFF by default (biggest visual noise source)
-//    • Status: zone + bias alignment hint
+//    • ORCA BUY / SELL labels from DR zone + MSS/CISD/ERL confluence
 // ═══════════════════════════════════════════════════════════════════
 indicator("Orca — DR & ERL Accurate", shorttitle="Orca+", overlay=true, max_boxes_count=500, max_lines_count=500, max_labels_count=500, max_bars_back=2000)
 
@@ -80,13 +80,23 @@ erlColor240 = input.color(color.new(color.fuchsia, 20), "", inline="erltf240", g
 erlSwingStrength = input.int(4, "ERL Pivot Strength", minval=2, maxval=20, group=grpERL)
 erlMinATRMult    = input.float(0.75, "ERL Min Swing (x ATR of that TF)", minval=0.1, step=0.1, group=grpERL)
 erlDedupeATR     = input.float(0.35, "Merge ERL if within (x ATR)", minval=0.05, step=0.05, group=grpERL)
-erlNearATR       = input.float(3.0, "Only Show ERL Within (x ATR of price)", minval=0.5, step=0.5, group=grpERL,
-     tooltip = "Far ERLs are noise on 1m. 2.5–3.5 ATR keeps only actionable levels.")
+erlNearATR       = input.float(4.5, "Only Show ERL Within (x ATR of price)", minval=0.5, step=0.5, group=grpERL,
+     tooltip = "Far ERLs are noise on 1m. 4–5 ATR keeps actionable levels visible.")
 erlMitigateClose = input.bool(true, "Mitigate ERL on CLOSE through (not wick)", group=grpERL)
 maxERL    = input.int(12, "Max Active ERL Levels", minval=5, maxval=150, group=grpERL)
 
+grpSig = "Trade Signals (labels)"
+showSignals   = input.bool(true, "Show ORCA BUY / SELL labels", group=grpSig,
+     tooltip = "Confluence signals: DR zone alignment + MSS/CISD/ERL rejection.")
+showMarkers   = input.bool(true, "Plot triangle markers", group=grpSig)
+sigNeedZone   = input.bool(true, "Require Premium/Discount zone", group=grpSig)
+sigCooldown   = input.int(8, "Signal cooldown bars", minval=1, maxval=50, group=grpSig)
+sigMinBody    = input.float(0.35, "Min signal body fraction", minval=0.0, maxval=1.0, step=0.05, group=grpSig)
+cBuySig       = input.color(#1E6BD6, "BUY color", group=grpSig)
+cSellSig      = input.color(#E23A44, "SELL color", group=grpSig)
+
 grpText = "Text"
-textSizeStr = input.string("Tiny", "Label Text Size", options=["Tiny", "Small", "Normal", "Large"], group=grpText)
+textSizeStr = input.string("Small", "Label Text Size", options=["Tiny", "Small", "Normal", "Large"], group=grpText)
 
 f_size(_s) =>
     _s == "Tiny" ? size.tiny : _s == "Small" ? size.small : _s == "Normal" ? size.normal : _s == "Large" ? size.large : size.huge
@@ -98,7 +108,7 @@ liqZoneStyle = liqZoneStyleStr == "Solid" ? line.style_solid : liqZoneStyleStr =
 // Quiet-mode effective caps
 effMaxERL  = quietMode ? math.min(maxERL, 10) : maxERL
 effMaxCISD = quietMode ? math.min(maxCISD, 2) : maxCISD
-effErlNear = quietMode ? math.min(erlNearATR, 3.0) : erlNearATR
+effErlNear = quietMode ? math.min(erlNearATR, 4.5) : erlNearATR
 useErl5    = quietMode ? false : erl5
 useErl1    = quietMode ? false : erl1
 useErl15   = erl15
@@ -227,6 +237,8 @@ var array<int>   cisdDir        = array.new<int>()
 var array<bool>  cisdLive       = array.new<bool>()
 var array<int>   cisdCreatedBar = array.new<int>()
 var int lastCISDBar = na
+var int lastBullCISDBar = na
+var int lastBearCISDBar = na
 
 f_trim_cisd() =>
     if array.size(cisdDir) > effMaxCISD
@@ -330,6 +342,7 @@ if mssPlus and preBOSDir == -1 and not na(trkLow) and bullImpulseOK
     if not na(lastSH)
         if f_new_cisd(trkLowBar, lastSH, 1)
             lastCISDBar := bar_index
+            lastBullCISDBar := bar_index
     trkLow := na
     trkLowBar := na
     impulseLow := na
@@ -338,6 +351,7 @@ if mssMinus and preBOSDir == 1 and not na(trkHigh) and bearImpulseOK
     if not na(lastSL)
         if f_new_cisd(trkHighBar, lastSL, -1)
             lastCISDBar := bar_index
+            lastBearCISDBar := bar_index
     trkHigh := na
     trkHighBar := na
     impulseHigh := na
@@ -530,6 +544,8 @@ inDiscount = not na(activeDREQ) and close < activeDREQ
 // Alignment: buy ideas in discount of bull DR / sell ideas in premium of bear DR
 alignedLong  = activeDRDir == 1 and inDiscount
 alignedShort = activeDRDir == -1 and inPremium
+softBuy  = alignedLong or (inDiscount and structureDir == 1)
+softSell = alignedShort or (inPremium and structureDir == -1)
 
 // ── MTF ERL with significance + dedupe ─────────────────────────────
 f_htf_erl_pivot() =>
@@ -629,15 +645,68 @@ if nERL > 0
         else
             label.set_x(array.get(erlLabel, i), bar_index)
 
+// ── Trade signals (labels) — DR zone + MSS / CISD / ERL confluence ─
+freshBullCISD = not na(lastBullCISDBar) and bar_index - lastBullCISDBar <= 2
+freshBearCISD = not na(lastBearCISDBar) and bar_index - lastBearCISDBar <= 2
+
+erlSweepSell = false
+erlSweepBuy = false
+if array.size(erlPrice) > 0
+    for i = 0 to array.size(erlPrice) - 1
+        float lvl = array.get(erlPrice, i)
+        bool isH = array.get(erlIsHigh, i)
+        if isH and high > lvl and close < lvl
+            erlSweepSell := true
+        if not isH and low < lvl and close > lvl
+            erlSweepBuy := true
+
+confirmSell = mssMinus or freshBearCISD or erlSweepSell
+confirmBuy  = mssPlus or freshBullCISD or erlSweepBuy
+rng = math.max(high - low, syminfo.mintick)
+bodyFrac = math.abs(close - open) / rng
+bodyOK = bodyFrac >= sigMinBody
+zoneOK_S = not sigNeedZone or softSell
+zoneOK_B = not sigNeedZone or softBuy
+
+var int lastSigBar = na
+var int nBuy = 0
+var int nSell = 0
+gapOK = na(lastSigBar) or bar_index - lastSigBar >= sigCooldown
+barOK = barstate.isconfirmed
+
+orcaSell = showSignals and zoneOK_S and confirmSell and close < open and bodyOK and gapOK and barOK
+orcaBuy  = showSignals and zoneOK_B and confirmBuy and close > open and bodyOK and gapOK and barOK
+// Same-bar conflict: prefer side matching structure
+if orcaSell and orcaBuy
+    if structureDir == 1
+        orcaSell := false
+    else
+        orcaBuy := false
+
+if orcaSell
+    label.new(bar_index, high, "ORCA SELL", style=label.style_label_down, color=cSellSig, textcolor=color.white, size=size.normal)
+    lastSigBar := bar_index
+    nSell += 1
+if orcaBuy
+    label.new(bar_index, low, "ORCA BUY", style=label.style_label_up, color=cBuySig, textcolor=color.white, size=size.normal)
+    lastSigBar := bar_index
+    nBuy += 1
+
+plotshape(showMarkers and orcaSell, title="ORCA Sell", style=shape.triangledown, location=location.abovebar, color=cSellSig, size=size.small, text="S")
+plotshape(showMarkers and orcaBuy, title="ORCA Buy", style=shape.triangleup, location=location.belowbar, color=cBuySig, size=size.small, text="B")
+
+alertcondition(orcaSell, "ORCA SELL", "Orca sell confluence")
+alertcondition(orcaBuy, "ORCA BUY", "Orca buy confluence")
+
 // ── Compact status ─────────────────────────────────────────────────
 biasTxt = structureDir == 1 ? "BULL" : structureDir == -1 ? "BEAR" : "—"
 zoneTxt = na(activeDREQ) ? "—" : inPremium ? "PREMIUM" : inDiscount ? "DISCOUNT" : "EQ"
-alignTxt = alignedLong ? "BUY zone" : alignedShort ? "SELL zone" : "wait"
+alignTxt = softBuy ? "BUY zone" : softSell ? "SELL zone" : "wait"
 
 var table st = na
 if barstate.islast
     if na(st)
-        st := table.new(position.bottom_left, 2, 5, bgcolor=color.new(#0B1220, 12), border_width=1, border_color=color.gray)
+        st := table.new(position.bottom_left, 2, 6, bgcolor=color.new(#0B1220, 12), border_width=1, border_color=color.gray)
     table.cell(st, 0, 0, "ORCA+ v2.2", text_color=color.white, text_size=size.small)
     table.cell(st, 1, 0, quietMode ? "QUIET" : drSourceTF + " DR", text_color=color.orange, text_size=size.small)
     table.cell(st, 0, 1, "Struct", text_color=color.silver, text_size=size.tiny)
@@ -645,9 +714,11 @@ if barstate.islast
     table.cell(st, 0, 2, "Zone", text_color=color.silver, text_size=size.tiny)
     table.cell(st, 1, 2, zoneTxt, text_color=inPremium ? color.red : inDiscount ? color.lime : color.gray, text_size=size.tiny)
     table.cell(st, 0, 3, "Align", text_color=color.silver, text_size=size.tiny)
-    table.cell(st, 1, 3, alignTxt, text_color=alignedLong ? color.lime : alignedShort ? color.red : color.gray, text_size=size.tiny)
-    table.cell(st, 0, 4, "ERLs", text_color=color.silver, text_size=size.tiny)
-    table.cell(st, 1, 4, str.tostring(array.size(erlPrice)), text_color=color.white, text_size=size.tiny)
+    table.cell(st, 1, 3, alignTxt, text_color=softBuy ? color.lime : softSell ? color.red : color.gray, text_size=size.tiny)
+    table.cell(st, 0, 4, "Signals B/S", text_color=color.silver, text_size=size.tiny)
+    table.cell(st, 1, 4, str.tostring(nBuy) + " / " + str.tostring(nSell), text_color=nBuy + nSell > 0 ? color.white : color.orange, text_size=size.tiny)
+    table.cell(st, 0, 5, "ERLs", text_color=color.silver, text_size=size.tiny)
+    table.cell(st, 1, 5, str.tostring(array.size(erlPrice)), text_color=color.white, text_size=size.tiny)
 
 plot(activeDREQ, "Active DR EQ", color=color.new(color.orange, 100), display=display.none)
 plot(activeDRTop, "Active DR Top", color=color.new(color.red, 100), display=display.none)
