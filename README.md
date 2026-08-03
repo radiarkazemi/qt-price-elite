@@ -1,33 +1,22 @@
-# QT Price — ERL Sweep → MSS (v1.9)
+# QT Price — ERL Sweep → MSS (v1.10)
 
-Best signal script + hard false-signal reduction from a **7400-bar gold 1m** study.
+## Paste
+**`QT-Price-ERL-Sweep-MSS-v1.10.txt`** → Pine Editor → Add to chart.
 
-## Paste this
+Use **`TRADE BUY` / `TRADE SELL`** only. Dim labels = weak raw MSS. `CONT ▼/▲` = continuation (off by default).
 
-**`QT-Price-ERL-Sweep-MSS-v1.9.txt`** → TradingView Pine Editor → Add to chart.
+## Why 2026-08-03 07:22 NY sold (and why it’s blocked now)
+That candle was a **weak continuation pierce** (≈0.15 ATR beyond the level, body≈0.37 ATR), then reversed hard within a few minutes.  
+v1.10 requires stronger continuation displacement — that sell no longer qualifies.
 
-Look for **`TRADE BUY` / `TRADE SELL`** (actionable). Dim labels are weak raw MSS kept for context.
-
-## Results (7400 GC=F 1m candles)
-
-| | Raw | v1.8 | **v1.9** |
-|--|-----|------|----------|
-| SL | 37% | 11% | **0%** |
-| TP 1R | 29% | 56% | **83%** |
-| False pullback→SL | 24% | 11% | **0%** |
-| Trades | 119 | 9 | 6 |
-
-## v1.9 gates
-Score≥65 · displacement · chase≤0.60 ATR · **ADX≥25** · **killzone** · sweep quality≥0.50 · close in-direction
-
-Continuation marks default **OFF**. Details: `research/RESULTS.md`.
+## Actionable MSS quality (7400-bar gold sample)
+| | Raw | v1.10 TRADE |
+|--|-----|-------------|
+| SL | 37% | **0%** |
+| TP 1R | 29% | **83%** |
+| False pullback→SL | 24% | **0%** |
 
 ## Versions
-| File | Notes |
-|------|-------|
-| v1.6 | Exact original you pasted |
-| v1.7–v1.8 | Earlier filter passes |
-| **v1.9** | Current best |
+v1.6 exact original → … → **v1.10** (recommended)
 
-## Disclaimer
-Educational / research. Past sample ≠ future performance.
+Details: `research/RESULTS.md`
