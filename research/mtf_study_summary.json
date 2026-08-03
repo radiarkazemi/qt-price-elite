@@ -1,0 +1,47 @@
+{
+  "data_rows_1m": 7760,
+  "data_start": "2026-07-27 00:00:00-04:00",
+  "data_end": "2026-08-03 15:25:00-04:00",
+  "raw_signals": 127,
+  "best_wait_pullback": {
+    "rule": "ote_15m_1h",
+    "n": 18,
+    "sl_rate": 0.5,
+    "tp15_rate": 0.444,
+    "tp20_rate": 0.389,
+    "expectancy_15R": 0.155,
+    "expectancy_20R": 0.266,
+    "false_pullback_rate": 0.222,
+    "avg_mae": 2.562,
+    "avg_mfe": 4.905,
+    "entry_mode": "wait_pullback",
+    "min_n_used": 12
+  },
+  "best_mss_close": {
+    "rule": "ote+kz+score65",
+    "n": 13,
+    "sl_rate": 0.462,
+    "tp15_rate": 0.462,
+    "tp20_rate": 0.385,
+    "expectancy_15R": 0.219,
+    "expectancy_20R": 0.297,
+    "false_pullback_rate": 0.308,
+    "avg_mae": 2.881,
+    "avg_mfe": 4.98,
+    "entry_mode": "mss_close",
+    "min_n_used": 12
+  },
+  "entry_comparison_gate": "ote+kz+score65",
+  "entry_comparison": {
+    "wait_pullback_n": 6,
+    "wait_pullback_sl": 0.667,
+    "wait_pullback_tp20": 0.167,
+    "wait_pullback_exp20": -0.346,
+    "wait_pullback_fpb": 0.333,
+    "mss_close_n": 13,
+    "mss_close_sl": 0.462,
+    "mss_close_tp20": 0.385,
+    "mss_close_exp20": 0.297,
+    "mss_close_fpb": 0.308
+  }
+}
