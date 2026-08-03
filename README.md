@@ -1,43 +1,42 @@
-# QT Price Trust v2.0 — real-money research build
+# QT Price — Ultra Pro Max
 
 ## Paste this
-**`QT-Price-ERL-Sweep-MSS-Trust-v2.0.txt`**
+**`QT-Price-Ultra-Pro-Max.txt`**
 
-Built on your preferred **v1.7 Wait-pullback** philosophy, after a hard multi-TF study on **7760 GC=F 1m bars** + 5m/15m/1H features.
+Trust filters (when to trade) + **FVG-reclaim entry** (where to enter). Built on your preferred v1.7 Wait-pullback base after a hard MTF study on **7760 GC=F 1m bars**.
 
-## What the research found
+## How is this better?
 
-| Gate | Expectancy @ 2R | Notes |
-|------|-----------------|-------|
-| No filter | **−0.09R** | Not tradeable as-is |
-| 15m+1H OTE only | **+0.17R** | Strongest single factor |
-| Wait-pullback + HTF OTE | **+0.27R** | Preferred live style (n=18) |
-| OTE + killzone + score≥65 (MSS close) | **+0.30R** | Strictest (n=13) |
-| HTF BOS-only | **−0.43R** | Do **not** use |
+| Layer | What changed | Why it matters |
+|-------|--------------|----------------|
+| **Trust (filters)** | 15m+1H OTE, KZ, score≥65, ADX, London-flush avoid | Flipped expectancy from **−0.09R → +0.17…+0.30R** on the study sample |
+| **Ultra (entry)** | Enter only on **displacement FVG reclaim**, not generic pullback / MSS close | Entry has a structural reason (unfilled gap), tighter fill, clearer invalidation |
 
-Full write-ups: `research/TRUST_STUDY.md`, `research/FAILURE_AUTOPSY.md`
+Honest caveat: gated Ultra vs Trust walk-forward is **n≈3–6** on ~1 week of data — directionally better on test (+0.32R vs −0.68R), **not** “10× proven.” Design is ICT-correct; sample is small. Paper ≥30 `ULTRA` entries on your broker before real size.
 
-## Trust v2.0 checklist (defaults ON)
-1. **15m + 1H premium/discount aligned** (sell=premium both, buy=discount both)
-2. Killzone / macro for TRADE/ENTRY
-3. Score ≥ 65, sweep quality ≥ 0.50, chase ≤ 0.70 ATR
-4. ADX ≥ 18 (chop floor)
-5. Avoid 03:00–08:00 NY London-flush window
-6. Wait-pullback ENTRY near broken level with body-fraction ≥ 0.55
-7. Continuation quality gates (blocks 07:22-style tiny pierces)
+Full write-ups: `research/ULTRA_WHY.md`, `research/ULTRA_PRO_RESULTS.md`, `research/TRUST_STUDY.md`
 
-## How to use with real money
-1. Paper / tiny size until **≥30** TRUST entries on **your** broker feed  
-2. Risk **0.25–0.5%** per trade until live stats match the study direction  
-3. Trust panel: watch **15m zone / 1H zone** — both must agree with the trade  
-4. Prefer **`ENTRY`** (pullback) or **`TRADE`** labels — ignore dim raw MSS  
+## Ultra Pro Max defaults
+1. Trust gate: 15m + 1H premium/discount aligned
+2. Killzone, score ≥ 65, sweep quality ≥ 0.50, ADX ≥ 18
+3. Avoid 03:00–08:00 NY (London flush)
+4. **Entry mode: Ultra FVG reclaim** (wait ≤12 bars for tap + confirm bodyFrac ≥ 0.55)
+5. Fallback modes: Wait pullback / MSS close (inputs)
+6. Prefer labels: **`ULTRA BUY` / `ULTRA SELL`** — ignore dim raw MSS
 
 ## Versions
 | File | Role |
 |------|------|
-| **Trust v2.0** | Real-money recommended |
+| **Ultra Pro Max** | Recommended paste (Trust + FVG entry) |
+| Trust v2.0 | Filters only (Wait-pullback entry) |
 | v1.7 / v1.7.1 | Your preferred base |
 | v1.6 | Exact original engines |
+
+## How to use with real money
+1. Paper / tiny size until **≥30** ULTRA entries on **your** broker feed  
+2. Risk **0.25–0.5%** per trade until live stats match study direction  
+3. Dashboard: OTE15 + OTE1H must agree with the trade  
+4. Trade only **`ULTRA`** (or Trust `ENTRY`/`TRADE` if you fall back)
 
 ## Disclaimer
 Past sample ≠ future performance. GC=F ≠ every XAUUSD broker. No strategy is risk-free.
