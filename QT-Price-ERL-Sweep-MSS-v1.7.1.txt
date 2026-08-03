@@ -1,0 +1,767 @@
+//@version=6
+// ═══════════════════════════════════════════════════════════════════
+//  QT Price — ERL Sweep → MSS, ICT Confidence-Scored (v1.7.1)
+//
+//  Preferred base = v1.7 (Wait-pullback + visible continuations).
+//  v1.7.1 keeps that philosophy and only hardens the known weak spots:
+//
+//  ARCHITECTURE (unchanged):
+//    • Signal Engine / Confidence / Continuation / Actionable Filter
+//
+//  v1.7.1 improvements (from live false-signal review):
+//    • Continuation quality gates — blocks tiny pierces like
+//      2026-08-03 07:22 NY (0.15 ATR excess / weak body). Cont still ON.
+//    • Pullback entries aim back toward the broken MSS level (not any
+//      random adverse wiggle), with a light confirm-body check.
+//    • Slightly tighter max chase (0.70) + min sweep-quality on TRADE.
+//    • Clearer labels: TRADE / ENTRY / CONT vs dim raw MSS.
+//
+//  Score factors (weights tuned from your 2026-07-20 24-signal backtest
+//  where available; new/untested factors are flagged in their input
+//  tooltip — backtest before trusting those weights):
+//    • HTF Structure (BOS)     — real pivot-based break of structure on
+//                                 the HTF, replacing the old EMA-bias
+//                                 proxy. Backtest-validated (36%L/70%W).
+//    • MSS Quality              — displacement + how far close pushed
+//                                 past the broken level. Backtest-
+//                                 validated as "Displacement" (.44/.84).
+//    • Premium/Discount (OTE)  — Backtest-validated (43%L/80%W).
+//    • Sweep quality            — depth + recency. Backtest-validated
+//                                 (14.4 vs 9.6 bars to confirm).
+//    • Liquidity pool depth     — NEW. How many stacked ERL levels got
+//                                 swept together (equal highs/lows =
+//                                 bigger resting pool = more genuine
+//                                 stop-run). Untested — validate it.
+//    • Killzone timing          — Backtest-validated (57%L/90%W).
+//    • Trend strength (ADX)     — NEW, untested.
+//    • Volatility expansion     — NEW, untested.
+//    • FVG left behind          — OFF by default: your backtest found
+//                                 an INVERSE correlation (64%L/40%W).
+// ═══════════════════════════════════════════════════════════════════
+indicator("QT Price — ERL Sweep→MSS (ICT Scored) v1.7.1", "QT-Price", overlay = true, max_lines_count = 500, max_labels_count = 500, max_boxes_count = 150)
+
+// ── Core structure inputs ────────────────────────────────────────
+pivLen   = input.int(5, "Pivot length (bars each side)", minval = 2, maxval = 20)
+maxKeep  = input.int(20, "ERL rays to keep per side", minval = 2, maxval = 100)
+mssWait  = input.int(30, "Max bars from sweep to MSS", minval = 3, maxval = 200)
+cERL     = input.color(#C67E2D, "ERL ray color")
+cBuy     = input.color(#1E6BD6, "BUY color")
+cSell    = input.color(#E23A44, "SELL color")
+tfLabel  = input.string("auto", "ERL label suffix (auto = chart TF)")
+useTimeF = input.bool(false, "Only signal inside killzones/macros")
+tz       = input.string("America/New_York", "Timezone")
+
+grpFilter = "Noise Filter"
+useSwingFilter  = input.bool(true, "Filter insignificant swing pivots (fewer, cleaner ERL levels)", group = grpFilter)
+minSwingATRMult = input.float(0.3, "Min swing size (x ATR) to count as a real ERL level", minval = 0.05, maxval = 3.0, step = 0.05, group = grpFilter)
+
+grpT = "SL / TP (last signal only)"
+showSLTP = input.bool(true, "Show SL/TP for the last signal", group = grpT)
+slAtrM   = input.float(0.5, "SL buffer (ATR mult beyond sweep wick)", minval = 0.0, maxval = 3.0, step = 0.1, group = grpT)
+rrFall   = input.float(2.0, "TP fallback R:R (no ERL target)", minval = 0.5, maxval = 10.0, step = 0.5, group = grpT)
+cSL      = input.color(#E24B4A, "SL line color", group = grpT)
+cTP      = input.color(#1D9E75, "TP line color", group = grpT)
+cEn      = input.color(color.gray, "Entry line color", group = grpT)
+tLineW   = input.int(2, "SL/TP line width", minval = 1, maxval = 4, group = grpT)
+tStyleS  = input.string("Dashed", "SL/TP line style", options = ["Solid", "Dashed", "Dotted"], group = grpT)
+tShowLbl = input.bool(true, "Show SL/TP labels", group = grpT)
+
+// ── ICT Confidence Score inputs ──────────────────────────────────
+grpS = "ICT Confidence Score"
+alertMinScore = input.int(65, "Minimum score to fire an ALERT (chart labels always show every signal)", minval = 0, maxval = 100, group = grpS)
+
+// Weights: backtest-validated factors carry the most weight; new/
+// untested factors (Liquidity, Trend, Volatility) default lower until
+// you've backtested them the way you did the original set.
+wHTF    = input.int(20, "Weight: HTF structure (real BOS)", group = grpS)
+wMSS    = input.int(20, "Weight: MSS quality (displacement + excess beyond level)", group = grpS)
+wOTE    = input.int(20, "Weight: Premium/Discount (OTE)", group = grpS)
+wSweep  = input.int(15, "Weight: Sweep quality (depth + recency)", group = grpS)
+wLiq    = input.int(10, "Weight: Liquidity pool depth (stacked equal highs/lows) — NEW, unvalidated", group = grpS)
+wKZ     = input.int(8,  "Weight: Killzone timing", group = grpS)
+wTrend  = input.int(5,  "Weight: Trend strength / ADX — NEW, unvalidated", group = grpS)
+wVol    = input.int(2,  "Weight: Volatility expansion (ATR ratio) — NEW, unvalidated", group = grpS)
+wFVG    = input.int(0,  "Weight: FVG left behind (your backtest showed inverse correlation — off by default)", group = grpS)
+
+sweepMinAtr   = input.float(0.10, "  Sweep: min depth beyond level (x ATR) for full credit", minval = 0.0, maxval = 1.0, step = 0.02, group = grpS)
+dispMinAtr    = input.float(0.35, "  Displacement: body >= this x ATR for full credit", minval = 0.05, maxval = 2.0, step = 0.05, group = grpS)
+mssExcessMinAtr = input.float(0.15, "  MSS: min close-through excess beyond level (x ATR) for full credit", minval = 0.02, maxval = 1.0, step = 0.02, group = grpS)
+fvgWithin     = input.int(3, "  FVG: must appear within N bars of MSS", minval = 1, maxval = 10, group = grpS)
+oteLen        = input.int(20, "  OTE: swing range lookback (bars)", minval = 5, maxval = 100, group = grpS)
+htfTF         = input.timeframe("60", "  HTF timeframe for structure", group = grpS)
+htfPivLen     = input.int(5, "  HTF pivot length (for BOS)", minval = 2, maxval = 20, group = grpS)
+
+grpCont = "Continuation Entries (trend-following 'sell/buy entries')"
+showContSell  = input.bool(true, "Show continuation SELL entries (downtrend legs)", group = grpCont)
+showContBuy   = input.bool(true, "Show continuation BUY entries (uptrend legs)", group = grpCont)
+contMidline   = input.bool(true, "Draw 50% equilibrium line in each leg box", group = grpCont)
+contMinLegAtr = input.float(0.0, "Min leg size (x ATR) to draw — 0 disables filter", minval = 0.0, maxval = 5.0, step = 0.1, group = grpCont)
+contMinBarGap = input.int(3, "Min bars between same-direction continuation entries", minval = 0, maxval = 50, group = grpCont)
+contMinExcess = input.float(0.25, "Min close beyond level (x ATR)", minval = 0.0, maxval = 2.0, step = 0.05, group = grpCont,
+     tooltip = "Blocks weak pierces. 2026-08-03 07:22 NY false SELL had ~0.15 ATR excess.")
+contMinBody   = input.float(0.45, "Min continuation body (x ATR)", minval = 0.0, maxval = 3.0, step = 0.05, group = grpCont)
+contMinBodyFrac = input.float(0.55, "Min body fraction of candle", minval = 0.0, maxval = 1.0, step = 0.05, group = grpCont)
+cContSell     = input.color(#E23A44, "Continuation SELL color", group = grpCont)
+cContBuy      = input.color(#1E6BD6, "Continuation BUY color", group = grpCont)
+
+
+grpPB = "Actionable Filter (v1.7.1 — wait-pullback preferred)"
+useActionFilter = input.bool(true, "Enable actionable quality filter", group = grpPB,
+     tooltip = "When ON: full-size TRADE/ENTRY labels only for quality setups. Raw MSS still prints dim if Show weak raw MSS is on.")
+showWeakRaw    = input.bool(true, "Show weak raw MSS as dim labels", group = grpPB)
+minTradeScore  = input.int(65, "Min score for actionable TRADE", minval = 0, maxval = 100, group = grpPB)
+requireDisp    = input.bool(true, "Require displacement body ≥ Disp setting", group = grpPB)
+maxChaseATR    = input.float(0.70, "Max MSS chase (x ATR beyond broken level)", minval = 0.2, maxval = 3.0, step = 0.05, group = grpPB,
+     tooltip = "v1.7.1: 0.70 (was 0.80). Still looser than v1.9 so you keep more setups.")
+minExcessATR   = input.float(0.15, "Min MSS excess (x ATR)", minval = 0.0, maxval = 1.0, step = 0.05, group = grpPB)
+minSweepScore  = input.float(0.35, "Min sweep quality score (0-1)", minval = 0.0, maxval = 1.0, step = 0.05, group = grpPB,
+     tooltip = "Light gate. Raise toward 0.50 to be stricter; 0 disables.")
+entryMode      = input.string("Wait pullback", "Entry timing", options = ["MSS close", "Wait pullback"], group = grpPB,
+     tooltip = "Preferred: wait for retrace toward the broken level, then ENTRY.")
+pbWaitBars     = input.int(8, "Pullback wait bars", minval = 1, maxval = 30, group = grpPB)
+pbTouchATR     = input.float(0.35, "Min adverse retrace (x ATR)", minval = 0.05, maxval = 2.0, step = 0.05, group = grpPB)
+pbLevelATR     = input.float(0.50, "Pullback must reach within (x ATR) of broken level", minval = 0.1, maxval = 3.0, step = 0.05, group = grpPB,
+     tooltip = "ENTRY only when price comes back near the MSS level (last swing), not any random bounce.")
+pbMinBodyFrac  = input.float(0.40, "ENTRY confirm min body fraction", minval = 0.0, maxval = 1.0, step = 0.05, group = grpPB)
+requireHTF     = input.bool(false, "Require HTF bias aligned (strict)", group = grpPB)
+cEntry         = input.color(#F0B429, "ENTRY label color", group = grpPB)
+
+grpExp = "Expired / Rejected Signals"
+showExpired  = input.bool(true, "Show EXPIRED labels (armed too long, no MSS within max wait)", group = grpExp)
+showRejected = input.bool(true, "Show REJECTED labels (structure confirmed against the bias before MSS)", group = grpExp)
+cExpired     = input.color(color.gray, "Expired label color", group = grpExp)
+cRejected    = input.color(color.orange, "Rejected label color", group = grpExp)
+
+grpStats = "Stats Panel"
+showStats = input.bool(true, "Show grade stats panel", group = grpStats)
+
+grpMTF = "Multi-Timeframe Bias Panel"
+showMTF = input.bool(true, "Show multi-timeframe bias panel", group = grpMTF)
+mtfTF1  = input.timeframe("5",   "Timeframe 1", group = grpMTF)
+mtfTF2  = input.timeframe("15",  "Timeframe 2", group = grpMTF)
+mtfTF3  = input.timeframe("60",  "Timeframe 3", group = grpMTF)
+mtfTF4  = input.timeframe("240", "Timeframe 4", group = grpMTF)
+
+styleOf(string s) =>
+    r = line.style_solid
+    if s == "Dashed"
+        r := line.style_dashed
+    else if s == "Dotted"
+        r := line.style_dotted
+    r
+
+// Real HTF structure via pivot-based break-of-structure (BOS), replacing
+// the old EMA-bias proxy. Runs its own persistent pivot/trend state
+// inside the HTF context via request.security.
+f_htfTrend() =>
+    var int htfTrendState = 0
+    var float htfLastHigh = na
+    var float htfLastLow  = na
+    phh = ta.pivothigh(high, htfPivLen, htfPivLen)
+    pll = ta.pivotlow(low, htfPivLen, htfPivLen)
+    if not na(phh)
+        htfLastHigh := phh
+    if not na(pll)
+        htfLastLow := pll
+    crossUp = ta.crossover(close, htfLastHigh)
+    crossDn = ta.crossunder(close, htfLastLow)
+    if not na(htfLastHigh) and crossUp
+        htfTrendState := 1
+    if not na(htfLastLow) and crossDn
+        htfTrendState := -1
+    htfTrendState
+
+htfTrend = request.security(syminfo.tickerid, htfTF, f_htfTrend(), lookahead = barmerge.lookahead_off)
+
+// Multi-timeframe bias panel: reuses the same pivot-based trend function
+// above at each configured timeframe, plus the current chart's own (no
+// security() wrapper needed for that one - it's already this context).
+currentTFTrend = f_htfTrend()
+mtfTrend1 = request.security(syminfo.tickerid, mtfTF1, f_htfTrend(), lookahead = barmerge.lookahead_off)
+mtfTrend2 = request.security(syminfo.tickerid, mtfTF2, f_htfTrend(), lookahead = barmerge.lookahead_off)
+mtfTrend3 = request.security(syminfo.tickerid, mtfTF3, f_htfTrend(), lookahead = barmerge.lookahead_off)
+mtfTrend4 = request.security(syminfo.tickerid, mtfTF4, f_htfTrend(), lookahead = barmerge.lookahead_off)
+
+// ── Killzone/macro windows ────────────────────────────────────────
+inKZ = not na(time(timeframe.period, "1800-0000:1234567", tz)) or not na(time(timeframe.period, "0100-0500:23456", tz)) or not na(time(timeframe.period, "0700-1300:23456", tz)) or not na(time(timeframe.period, "1300-1600:23456", tz))
+inMacro = not na(time(timeframe.period, "0230-0300:23456", tz)) or not na(time(timeframe.period, "0400-0430:23456", tz)) or not na(time(timeframe.period, "0850-0910:23456", tz)) or not na(time(timeframe.period, "0950-1010:23456", tz))
+timeOK = not useTimeF or inKZ or inMacro
+
+// ── ERL pivot tracking ─────────────────────────────────────────────
+var array<float> hPrice = array.new<float>()
+var array<line>  hLine  = array.new<line>()
+var array<float> lPrice = array.new<float>()
+var array<line>  lLine  = array.new<line>()
+
+string lblTf = tfLabel == "auto" ? timeframe.period : tfLabel
+
+atr14 = ta.atr(14)
+[diPlusEarly, diMinusEarly, adxEarly] = ta.dmi(14, 14)
+ph = ta.pivothigh(high, pivLen, pivLen)
+pl = ta.pivotlow(low, pivLen, pivLen)
+
+var float lastPH = na
+var float lastPL = na
+var int   lastPHBar = na
+var int   lastPLBar = na
+
+// A pivot only counts as a real ERL level if it moved far enough (in ATR
+// terms) from the last opposite swing - same concept as Orca's noise
+// filter. Without this, every tiny wiggle becomes a trackable level,
+// which cascades into a lot of low-quality arm/sweep/reject/expire
+// cycles that don't reflect genuine liquidity.
+bool phSignificant = not na(ph) and (not useSwingFilter or na(lastPL) or math.abs(ph - lastPL) >= minSwingATRMult * atr14)
+bool plSignificant = not na(pl) and (not useSwingFilter or na(lastPH) or math.abs(lastPH - pl) >= minSwingATRMult * atr14)
+
+if phSignificant
+    lastPH := ph
+    lastPHBar := bar_index - pivLen
+    lnH = line.new(bar_index - pivLen, ph, bar_index, ph, extend = extend.right, color = cERL, width = 1)
+    label.new(bar_index, ph, "ERL " + lblTf, style = label.style_none, textcolor = cERL, size = size.tiny)
+    array.push(hPrice, ph)
+    array.push(hLine, lnH)
+    if array.size(hPrice) > maxKeep
+        array.shift(hPrice)
+        line.delete(array.shift(hLine))
+
+if plSignificant
+    lastPL := pl
+    lastPLBar := bar_index - pivLen
+    lnL = line.new(bar_index - pivLen, pl, bar_index, pl, extend = extend.right, color = cERL, width = 1)
+    label.new(bar_index, pl, "ERL " + lblTf, style = label.style_none, textcolor = cERL, size = size.tiny)
+    array.push(lPrice, pl)
+    array.push(lLine, lnL)
+    if array.size(lPrice) > maxKeep
+        array.shift(lPrice)
+        line.delete(array.shift(lLine))
+
+// ── Sweep detection ─────────────────────────────────────────────────
+var bool  armedShort   = false
+var bool  armedLong    = false
+var int   armBarS      = 0
+var int   armBarL      = 0
+var float sweepHiPx    = na
+var float sweepLoPx    = na
+var float liqPoolShort = na   // NEW: accumulates how many ERL levels get swept together
+var float liqPoolLong  = na
+
+wasArmedShortBefore = armedShort
+wasArmedLongBefore  = armedLong
+
+if array.size(hPrice) > 0
+    int i = array.size(hPrice) - 1
+    localCntS = 0
+    while i >= 0
+        pxH = array.get(hPrice, i)
+        if high > pxH
+            lnS = array.get(hLine, i)
+            line.set_extend(lnS, extend.none)
+            line.set_x2(lnS, bar_index)
+            array.remove(hPrice, i)
+            array.remove(hLine, i)
+            sweepHiPx := armedShort ? math.max(nz(sweepHiPx, high), high) : high
+            armedShort := true
+            armBarS := bar_index
+            localCntS += 1
+        i -= 1
+    if localCntS > 0
+        liqPoolShort := (wasArmedShortBefore ? nz(liqPoolShort, 0) : 0) + localCntS
+
+if array.size(lPrice) > 0
+    int j = array.size(lPrice) - 1
+    localCntL = 0
+    while j >= 0
+        pxL = array.get(lPrice, j)
+        if low < pxL
+            lnB = array.get(lLine, j)
+            line.set_extend(lnB, extend.none)
+            line.set_x2(lnB, bar_index)
+            array.remove(lPrice, j)
+            array.remove(lLine, j)
+            sweepLoPx := armedLong ? math.min(nz(sweepLoPx, low), low) : low
+            armedLong := true
+            armBarL := bar_index
+            localCntL += 1
+        j -= 1
+    if localCntL > 0
+        liqPoolLong := (wasArmedLongBefore ? nz(liqPoolLong, 0) : 0) + localCntL
+
+// ── Expired: armed too long with no MSS and no structural rejection either —
+// the setup just never resolved in time.
+if armedShort and bar_index - armBarS > mssWait
+    if showExpired
+        label.new(bar_index, sweepHiPx, "SELL\nEXPIRED", style = label.style_label_down, color = color.new(cExpired, 30), textcolor = color.white, size = size.tiny)
+    armedShort := false
+    sweepHiPx := na
+    liqPoolShort := na
+if armedLong and bar_index - armBarL > mssWait
+    if showExpired
+        label.new(bar_index, sweepLoPx, "BUY\nEXPIRED", style = label.style_label_up, color = color.new(cExpired, 30), textcolor = color.white, size = size.tiny)
+    armedLong := false
+    sweepLoPx := na
+    liqPoolLong := na
+
+// Signal Engine: this is the ONLY gate on whether a signal exists.
+// Nothing below (scoring, grading, alerts) ever adds to this condition.
+rawSell = armedShort and not na(lastPL) and close < lastPL and timeOK
+rawBuy  = armedLong and not na(lastPH) and close > lastPH and timeOK
+
+// ── Rejected: the OPPOSITE side's MSS actually CONFIRMED while this side
+// was still armed and waiting — a decisive invalidation, distinct from
+// EXPIRED (a pure timeout with no such evidence). This replaces an
+// earlier version that fired on the opposite side merely getting SWEPT,
+// which happens constantly in normal ranging price and was far too
+// trigger-happy — a real rejection should be about as rare as a real
+// signal, not many times more common.
+rejectedShort = armedShort and rawBuy
+rejectedLong  = armedLong  and rawSell
+
+if rejectedShort
+    if showRejected
+        label.new(bar_index, sweepHiPx, "SELL\nREJECTED", style = label.style_label_down, color = color.new(cRejected, 15), textcolor = color.white, size = size.tiny)
+    armedShort := false
+    sweepHiPx := na
+    liqPoolShort := na
+if rejectedLong
+    if showRejected
+        label.new(bar_index, sweepLoPx, "BUY\nREJECTED", style = label.style_label_up, color = color.new(cRejected, 15), textcolor = color.white, size = size.tiny)
+    armedLong := false
+    sweepLoPx := na
+    liqPoolLong := na
+
+// ═══════════════ Continuation Entries (independent 3rd engine) ═════
+// This is the cascading "sell every lower-high / buy every higher-low"
+// pattern from your reference screenshots. It does NOT require a
+// liquidity sweep — just a plain break of the most recent single swing
+// point. Once a directional bias exists (trend != 0), every SAME-
+// direction break is a continuation entry; the opposite-direction break
+// that established the bias in the first place is left to the sweep-
+// based Signal Engine above (so a real reversal isn't double-marked).
+var int trend = 0
+
+crossUpStruct = ta.crossover(close, lastPH)
+crossDnStruct = ta.crossunder(close, lastPL)
+structBrokeHigh = not na(lastPH) and crossUpStruct
+structBrokeLow  = not na(lastPL) and crossDnStruct
+
+isContBuy  = structBrokeHigh and trend == 1
+isContSell = structBrokeLow  and trend == -1
+
+legSize = lastPH - lastPL   // na-safe: propagates na until both pivots exist
+legOK = contMinLegAtr <= 0 or (not na(legSize) and legSize / atr14 >= contMinLegAtr)
+
+// Shared across BOTH directions, not tracked per-side - a SELL immediately
+// followed by a BUY (common in choppy price) was still clustering visually
+// even with each direction individually rate-limited.
+var int lastContBar = na
+gapOKCont = na(lastContBar) or (bar_index - lastContBar) >= contMinBarGap
+
+contRng = math.max(high - low, syminfo.mintick)
+contBodyFracNow = math.abs(close - open) / contRng
+contBodyATRNow = math.abs(close - open) / atr14
+contExcessSell = not na(lastPL) ? (lastPL - close) / atr14 : 0.0
+contExcessBuy  = not na(lastPH) ? (close - lastPH) / atr14 : 0.0
+contQualSell = isContSell and contExcessSell >= contMinExcess and contBodyATRNow >= contMinBody and contBodyFracNow >= contMinBodyFrac
+contQualBuy  = isContBuy  and contExcessBuy  >= contMinExcess and contBodyATRNow >= contMinBody and contBodyFracNow >= contMinBodyFrac
+
+if showContSell and contQualSell and legOK and gapOKCont and not na(lastPHBar) and not na(lastPLBar)
+    box.new(lastPHBar, lastPH, bar_index, lastPL, bgcolor = color.new(cContSell, 85), border_color = color.new(cContSell, 40))
+    if contMidline
+        midS = (lastPH + lastPL) / 2
+        line.new(lastPHBar, midS, bar_index, midS, color = color.new(cContSell, 40), style = line.style_dashed)
+    label.new(bar_index, high, "CONT ▼", style = label.style_label_down, color = color.new(cContSell, 0), textcolor = color.white, size = size.small)
+    lastContBar := bar_index
+
+if showContBuy and contQualBuy and legOK and gapOKCont and not na(lastPHBar) and not na(lastPLBar)
+    box.new(lastPLBar, lastPH, bar_index, lastPL, bgcolor = color.new(cContBuy, 85), border_color = color.new(cContBuy, 40))
+    if contMidline
+        midB = (lastPH + lastPL) / 2
+        line.new(lastPLBar, midB, bar_index, midB, color = color.new(cContBuy, 40), style = line.style_dashed)
+    label.new(bar_index, low, "CONT ▲", style = label.style_label_up, color = color.new(cContBuy, 0), textcolor = color.white, size = size.small)
+    lastContBar := bar_index
+
+if structBrokeHigh
+    trend := 1
+if structBrokeLow
+    trend := -1
+
+alertcondition(contQualSell, "QT-Price: Continuation SELL", "Quality continuation break down")
+alertcondition(contQualBuy,  "QT-Price: Continuation BUY", "Quality continuation break up")
+
+// ═══════════════ Confidence Engine (grading only, from here down) ═══
+
+// ── SCORE FACTOR: Sweep quality (depth + recency) ──────────────────
+sweepDepthSell = rawSell ? (sweepHiPx - lastPL) : na
+sweepDepthBuy  = rawBuy  ? (lastPH - sweepLoPx) : na
+barsSinceSweepSell = rawSell ? (bar_index - armBarS) : na
+barsSinceSweepBuy  = rawBuy  ? (bar_index - armBarL) : na
+
+// Real per-signal sweep distance in points (ticks), used in the label text.
+extSellPts = na(sweepDepthSell) ? 0 : math.round(sweepDepthSell / syminfo.mintick)
+extBuyPts  = na(sweepDepthBuy)  ? 0 : math.round(sweepDepthBuy  / syminfo.mintick)
+
+scoreDepth(float depth) =>
+    d = na(depth) ? 0.0 : depth / atr14
+    math.min(1.0, d / sweepMinAtr)
+
+scoreRecency(int barsSince) =>
+    na(barsSince) ? 0.0 : math.max(0.0, 1.0 - barsSince / mssWait)
+
+scoreSweepCombined(float depth, int barsSince) =>
+    (scoreDepth(depth) + scoreRecency(barsSince)) / 2.0
+
+// ── SCORE FACTOR: Liquidity pool depth (NEW) ────────────────────────
+// More stacked/equal levels swept together = a bigger resting pool =
+// more likely a genuine institutional stop-run rather than a random poke.
+scoreLiqSell = math.min(1.0, nz(liqPoolShort, 1.0) / 3.0)
+scoreLiqBuy  = math.min(1.0, nz(liqPoolLong, 1.0) / 3.0)
+
+// ── SCORE FACTOR: Displacement (feeds into MSS Quality below) ──────
+bodySz = math.abs(close - open)
+scoreDisp = math.min(1.0, (bodySz / atr14) / dispMinAtr)
+
+// ── SCORE FACTOR: MSS Quality = displacement + close-through excess ─
+excessSell = rawSell ? (lastPL - close) : na
+excessBuy  = rawBuy  ? (close - lastPH) : na
+
+scoreExcess(float exc) =>
+    e = na(exc) ? 0.0 : exc / atr14
+    math.min(1.0, e / mssExcessMinAtr)
+
+scoreMSSSell = (scoreExcess(excessSell) + scoreDisp) / 2.0
+scoreMSSBuy  = (scoreExcess(excessBuy)  + scoreDisp) / 2.0
+
+// ── SCORE FACTOR: FVG left behind ───────────────────────────────────
+bullFVGnow = low > high[2]
+bearFVGnow = high < low[2]
+bearFVGrecent = false
+bullFVGrecent = false
+for n = 0 to fvgWithin - 1
+    if bearFVGnow[n]
+        bearFVGrecent := true
+    if bullFVGnow[n]
+        bullFVGrecent := true
+scoreFVGSell = bearFVGrecent ? 1.0 : 0.0
+scoreFVGBuy  = bullFVGrecent ? 1.0 : 0.0
+
+// ── SCORE FACTOR: Premium / Discount (OTE) ──────────────────────────
+rangeHi = ta.highest(high, oteLen)
+rangeLo = ta.lowest(low, oteLen)
+rangeSz = rangeHi - rangeLo
+posInRange = rangeSz == 0 ? 0.5 : (close - rangeLo) / rangeSz
+scoreOTEBuy  = posInRange <= 0.5 ? 1.0 : math.max(0.0, 1.0 - (posInRange - 0.5) * 2)
+scoreOTESell = posInRange >= 0.5 ? 1.0 : math.max(0.0, 1.0 - (0.5 - posInRange) * 2)
+
+// ── SCORE FACTOR: HTF structure (real BOS, computed above) ─────────
+scoreHTFBuy  = htfTrend == 1  ? 1.0 : htfTrend == 0 ? 0.4 : 0.0
+scoreHTFSell = htfTrend == -1 ? 1.0 : htfTrend == 0 ? 0.4 : 0.0
+
+// ── SCORE FACTOR: Killzone timing ───────────────────────────────────
+scoreKZ = (inKZ or inMacro) ? 1.0 : 0.0
+
+// ── SCORE FACTOR: Trend strength / ADX (NEW) ────────────────────────
+diPlus = diPlusEarly
+diMinus = diMinusEarly
+adxVal = adxEarly
+scoreTrend = math.min(1.0, adxVal / 40.0)
+
+// ── SCORE FACTOR: Volatility expansion (NEW) ────────────────────────
+atrSMA = ta.sma(atr14, 50)
+volRatio = atrSMA == 0 ? 1.0 : atr14 / atrSMA
+scoreVol = math.max(0.0, math.min(1.0, (volRatio - 0.8) / 0.6))
+
+// ── Composite score (0-100) ──────────────────────────────────────────
+wTotal = wHTF + wMSS + wOTE + wSweep + wLiq + wKZ + wTrend + wVol + wFVG
+
+sellScore = rawSell ? math.round(100 * (scoreHTFSell * wHTF + scoreMSSSell * wMSS + scoreOTESell * wOTE + scoreSweepCombined(sweepDepthSell, barsSinceSweepSell) * wSweep + scoreLiqSell * wLiq + scoreKZ * wKZ + scoreTrend * wTrend + scoreVol * wVol + scoreFVGSell * wFVG) / wTotal) : na
+buyScore  = rawBuy  ? math.round(100 * (scoreHTFBuy  * wHTF + scoreMSSBuy  * wMSS + scoreOTEBuy  * wOTE + scoreSweepCombined(sweepDepthBuy, barsSinceSweepBuy)   * wSweep + scoreLiqBuy  * wLiq + scoreKZ * wKZ + scoreTrend * wTrend + scoreVol * wVol + scoreFVGBuy  * wFVG) / wTotal) : na
+
+// ── Letter grade (A+ → Weak) — purely descriptive, never gates anything ─
+f_grade(float score) =>
+    g = "Weak"
+    if score >= 85
+        g := "A+"
+    else if score >= 72
+        g := "A"
+    else if score >= 58
+        g := "B"
+    else if score >= 45
+        g := "C"
+    else if score >= 30
+        g := "D"
+    g
+
+f_gradeTransp(string g) =>
+    t = 70
+    if g == "A+"
+        t := 0
+    else if g == "A"
+        t := 12
+    else if g == "B"
+        t := 25
+    else if g == "C"
+        t := 40
+    else if g == "D"
+        t := 55
+    t
+
+f_gradeIdx(string g) =>
+    idx = 5
+    if g == "A+"
+        idx := 0
+    else if g == "A"
+        idx := 1
+    else if g == "B"
+        idx := 2
+    else if g == "C"
+        idx := 3
+    else if g == "D"
+        idx := 4
+    idx
+
+sellGrade = na(sellScore) ? "" : f_grade(sellScore)
+buyGrade  = na(buyScore)  ? "" : f_grade(buyScore)
+
+// ── Signal Engine output + v1.7 actionable filter ───────────────────
+var array<int> gradeCounts = array.new<int>(12, 0)  // 0-5 buy A+..Weak, 6-11 sell A+..Weak
+var array<string> gradeNames = array.from("A+", "A", "B", "C", "D", "Weak")
+
+// Quality gate (v1.7.1 — still permissive vs v1.9, adds light sweep floor)
+sweepScoreSellNow = scoreSweepCombined(sweepDepthSell, barsSinceSweepSell)
+sweepScoreBuyNow  = scoreSweepCombined(sweepDepthBuy, barsSinceSweepBuy)
+qualSell = rawSell and (not useActionFilter or (sellScore >= minTradeScore and (not requireDisp or scoreDisp >= 1.0) and not na(excessSell) and excessSell / atr14 >= minExcessATR and excessSell / atr14 <= maxChaseATR and sweepScoreSellNow >= minSweepScore and (not requireHTF or scoreHTFSell >= 1.0)))
+qualBuy  = rawBuy  and (not useActionFilter or (buyScore  >= minTradeScore and (not requireDisp or scoreDisp >= 1.0) and not na(excessBuy)  and excessBuy  / atr14 >= minExcessATR and excessBuy  / atr14 <= maxChaseATR and sweepScoreBuyNow >= minSweepScore and (not requireHTF or scoreHTFBuy  >= 1.0)))
+
+// Pending pullback-entry state
+var bool  pbPendLong  = false
+var bool  pbPendShort = false
+var int   pbPendBar   = na
+var float pbPendEn    = na
+var float pbPendSL    = na
+var float pbPendTP    = na
+var float pbPendScore = na
+var string pbPendGrade = ""
+var float pbExtPts    = na
+var float pbWorst     = na   // tracks adverse excursion while waiting
+var float pbPendLevel = na   // broken MSS swing to pull back into
+
+if rawSell
+    armedShort := false
+    sellTxt = (qualSell ? "TRADE SELL " : "SELL ") + sellGrade + " (" + str.tostring(sellScore) + ")\next high " + str.tostring(extSellPts) + " → MSS−"
+    bool showFullS = (not useActionFilter) or qualSell
+    bool showDimS  = useActionFilter and showWeakRaw and not qualSell
+    if showFullS and entryMode == "MSS close"
+        label.new(bar_index, high, sellTxt, style = label.style_label_down, color = color.new(cSell, f_gradeTransp(sellGrade)), textcolor = color.white, size = size.small)
+    else if showFullS and entryMode == "Wait pullback"
+        label.new(bar_index, high, "MSS− " + sellGrade, style = label.style_label_down, color = color.new(cSell, 55), textcolor = color.white, size = size.tiny)
+        pbPendShort := true
+        pbPendLong := false
+        pbPendBar := bar_index
+        pbPendEn := close
+        pbPendSL := sweepHiPx + slAtrM * atr14
+        pbWorst := high
+        pbPendScore := sellScore
+        pbPendGrade := sellGrade
+        pbExtPts := extSellPts
+        pbPendLevel := lastPL
+    else if showDimS
+        label.new(bar_index, high, sellTxt, style = label.style_label_down, color = color.new(cSell, 75), textcolor = color.gray, size = size.tiny)
+    sIdx = f_gradeIdx(sellGrade) + 6
+    array.set(gradeCounts, sIdx, array.get(gradeCounts, sIdx) + 1)
+    if sellScore >= alertMinScore and (not useActionFilter or qualSell) and entryMode == "MSS close"
+        alert("QT-Price SELL " + sellGrade + " (" + str.tostring(sellScore) + ")", alert.freq_once_per_bar_close)
+
+if rawBuy
+    armedLong := false
+    buyTxt = (qualBuy ? "TRADE BUY " : "BUY ") + buyGrade + " (" + str.tostring(buyScore) + ")\next low " + str.tostring(extBuyPts) + " → MSS+"
+    bool showFullB = (not useActionFilter) or qualBuy
+    bool showDimB  = useActionFilter and showWeakRaw and not qualBuy
+    if showFullB and entryMode == "MSS close"
+        label.new(bar_index, low, buyTxt, style = label.style_label_up, color = color.new(cBuy, f_gradeTransp(buyGrade)), textcolor = color.white, size = size.small)
+    else if showFullB and entryMode == "Wait pullback"
+        label.new(bar_index, low, "MSS+ " + buyGrade, style = label.style_label_up, color = color.new(cBuy, 55), textcolor = color.white, size = size.tiny)
+        pbPendLong := true
+        pbPendShort := false
+        pbPendBar := bar_index
+        pbPendEn := close
+        pbPendSL := sweepLoPx - slAtrM * atr14
+        pbWorst := low
+        pbPendScore := buyScore
+        pbPendGrade := buyGrade
+        pbExtPts := extBuyPts
+        pbPendLevel := lastPH
+    else if showDimB
+        label.new(bar_index, low, buyTxt, style = label.style_label_up, color = color.new(cBuy, 75), textcolor = color.gray, size = size.tiny)
+    bIdx = f_gradeIdx(buyGrade)
+    array.set(gradeCounts, bIdx, array.get(gradeCounts, bIdx) + 1)
+    if buyScore >= alertMinScore and (not useActionFilter or qualBuy) and entryMode == "MSS close"
+        alert("QT-Price BUY " + buyGrade + " (" + str.tostring(buyScore) + ")", alert.freq_once_per_bar_close)
+
+// Pullback entry: wait for adverse retrace, then confirming candle
+pbEntrySell = false
+pbEntryBuy  = false
+if entryMode == "Wait pullback" and pbPendShort and not na(pbPendBar) and bar_index > pbPendBar
+    pbWorst := math.max(nz(pbWorst, high), high)
+    float retrace = pbWorst - close
+    float nearLvl = math.abs(close - pbPendLevel) / atr14
+    float confFrac = math.abs(close - open) / math.max(high - low, syminfo.mintick)
+    bool timedOut = bar_index - pbPendBar > pbWaitBars
+    bool invalidated = high >= pbPendSL
+    bool pulled = retrace >= pbTouchATR * atr14 and nearLvl <= pbLevelATR and close < open and confFrac >= pbMinBodyFrac
+    if invalidated or timedOut
+        if showWeakRaw and timedOut and not invalidated
+            label.new(bar_index, high, "ENTRY\nEXPIRED", style = label.style_label_down, color = color.new(color.gray, 40), textcolor = color.white, size = size.tiny)
+        pbPendShort := false
+    else if pulled
+        pbEntrySell := true
+        label.new(bar_index, high, "ENTRY SELL " + pbPendGrade + " (" + str.tostring(pbPendScore) + ")", style = label.style_label_down, color = color.new(cEntry, 0), textcolor = color.black, size = size.small)
+        if pbPendScore >= alertMinScore
+            alert("QT-Price ENTRY SELL " + pbPendGrade + " (" + str.tostring(pbPendScore) + ")", alert.freq_once_per_bar_close)
+        pbPendShort := false
+
+if entryMode == "Wait pullback" and pbPendLong and not na(pbPendBar) and bar_index > pbPendBar
+    pbWorst := math.min(nz(pbWorst, low), low)
+    float retraceB = close - pbWorst
+    float nearLvlB = math.abs(close - pbPendLevel) / atr14
+    float confFracB = math.abs(close - open) / math.max(high - low, syminfo.mintick)
+    bool timedOutB = bar_index - pbPendBar > pbWaitBars
+    bool invalidatedB = low <= pbPendSL
+    bool pulledB = retraceB >= pbTouchATR * atr14 and nearLvlB <= pbLevelATR and close > open and confFracB >= pbMinBodyFrac
+    if invalidatedB or timedOutB
+        if showWeakRaw and timedOutB and not invalidatedB
+            label.new(bar_index, low, "ENTRY\nEXPIRED", style = label.style_label_up, color = color.new(color.gray, 40), textcolor = color.white, size = size.tiny)
+        pbPendLong := false
+    else if pulledB
+        pbEntryBuy := true
+        label.new(bar_index, low, "ENTRY BUY " + pbPendGrade + " (" + str.tostring(pbPendScore) + ")", style = label.style_label_up, color = color.new(cEntry, 0), textcolor = color.black, size = size.small)
+        if pbPendScore >= alertMinScore
+            alert("QT-Price ENTRY BUY " + pbPendGrade + " (" + str.tostring(pbPendScore) + ")", alert.freq_once_per_bar_close)
+        pbPendLong := false
+// ── SL/TP for the working signal (always updates — informational RR) ─
+var bool  trdOn   = false
+var bool  trdLong = false
+var float trdEn   = na
+var float trdSL   = na
+var float trdTP   = na
+var line  enL = na
+var line  slL = na
+var line  tpL = na
+var label slB = na
+var label tpB = na
+
+nearestBelow(float ref) =>
+    float best = na
+    if array.size(lPrice) > 0
+        for k = 0 to array.size(lPrice) - 1
+            v = array.get(lPrice, k)
+            if v < ref and (na(best) or v > best)
+                best := v
+    best
+
+nearestAbove(float ref) =>
+    float best = na
+    if array.size(hPrice) > 0
+        for k = 0 to array.size(hPrice) - 1
+            v = array.get(hPrice, k)
+            if v > ref and (na(best) or v < best)
+                best := v
+    best
+
+newTrade = false
+fireSellSLTP = (entryMode == "MSS close" and rawSell and ((not useActionFilter) or qualSell)) or pbEntrySell
+fireBuySLTP  = (entryMode == "MSS close" and rawBuy  and ((not useActionFilter) or qualBuy))  or pbEntryBuy
+if showSLTP and fireSellSLTP
+    trdOn := true
+    trdLong := false
+    trdEn := close
+    trdSL := (pbEntrySell ? pbPendSL : sweepHiPx + slAtrM * atr14)
+    risk = trdSL - trdEn
+    tgt = nearestBelow(trdEn)
+    trdTP := not na(tgt) and (trdEn - tgt) >= risk ? tgt : trdEn - rrFall * risk
+    newTrade := true
+if showSLTP and fireBuySLTP
+    trdOn := true
+    trdLong := true
+    trdEn := close
+    trdSL := (pbEntryBuy ? pbPendSL : sweepLoPx - slAtrM * atr14)
+    riskB = trdEn - trdSL
+    tgtB = nearestAbove(trdEn)
+    trdTP := not na(tgtB) and (tgtB - trdEn) >= riskB ? tgtB : trdEn + rrFall * riskB
+    newTrade := true
+
+if rawSell
+    sweepHiPx := na
+    liqPoolShort := na
+if rawBuy
+    sweepLoPx := na
+    liqPoolLong := na
+
+if newTrade
+    line.delete(enL)
+    line.delete(slL)
+    line.delete(tpL)
+    label.delete(slB)
+    label.delete(tpB)
+    enL := line.new(bar_index, trdEn, bar_index, trdEn, color = cEn, style = line.style_dotted)
+    slL := line.new(bar_index, trdSL, bar_index, trdSL, color = cSL, style = styleOf(tStyleS), width = tLineW)
+    tpL := line.new(bar_index, trdTP, bar_index, trdTP, color = cTP, style = styleOf(tStyleS), width = tLineW)
+    rMult = math.abs(trdTP - trdEn) / math.abs(trdSL - trdEn)
+    if tShowLbl
+        slB := label.new(bar_index, trdSL, "SL " + str.tostring(trdSL, format.mintick), style = label.style_label_left, color = color.new(cSL, 80), textcolor = cSL, size = size.tiny)
+        tpB := label.new(bar_index, trdTP, "TP " + str.tostring(trdTP, format.mintick) + " (" + str.tostring(rMult, "#.#") + "R)", style = label.style_label_left, color = color.new(cTP, 80), textcolor = cTP, size = size.tiny)
+
+if trdOn and not newTrade
+    line.set_x2(enL, bar_index)
+    line.set_x2(slL, bar_index)
+    line.set_x2(tpL, bar_index)
+    slHit = trdLong ? low <= trdSL : high >= trdSL
+    tpHit = trdLong ? high >= trdTP : low <= trdTP
+    if slHit
+        label.new(bar_index, trdSL, "✗ SL", style = label.style_label_up, color = color.new(cSL, 20), textcolor = color.white, size = size.tiny)
+        trdOn := false
+    else if tpHit
+        label.new(bar_index, trdTP, "✓ TP", style = label.style_label_down, color = color.new(cTP, 20), textcolor = color.white, size = size.tiny)
+        trdOn := false
+
+// ── Grade stats panel ─────────────────────────────────────────────
+var table statsT = na
+if showStats and barstate.islast
+    if na(statsT)
+        statsT := table.new(position.top_right, 3, 7, bgcolor = color.new(color.black, 15), border_width = 1, border_color = color.gray)
+    table.cell(statsT, 0, 0, "Grade", text_color = color.white, bgcolor = color.new(color.gray, 50), text_size = size.small)
+    table.cell(statsT, 1, 0, "BUY", text_color = cBuy, bgcolor = color.new(color.gray, 50), text_size = size.small)
+    table.cell(statsT, 2, 0, "SELL", text_color = cSell, bgcolor = color.new(color.gray, 50), text_size = size.small)
+    for r = 0 to 5
+        table.cell(statsT, 0, r + 1, array.get(gradeNames, r), text_color = color.white, text_size = size.small)
+        table.cell(statsT, 1, r + 1, str.tostring(array.get(gradeCounts, r)), text_color = color.white, text_size = size.small)
+        table.cell(statsT, 2, r + 1, str.tostring(array.get(gradeCounts, r + 6)), text_color = color.white, text_size = size.small)
+
+// ── Multi-timeframe bias panel ──────────────────────────────────────
+f_biasText(int _t) =>
+    _t == 1 ? "Bullish" : _t == -1 ? "Bearish" : "Neutral"
+
+f_biasColor(int _t) =>
+    _t == 1 ? cBuy : _t == -1 ? cSell : color.gray
+
+var table mtfT = na
+if showMTF and barstate.islast
+    if na(mtfT)
+        mtfT := table.new(position.bottom_right, 2, 6, bgcolor = color.new(color.black, 15), border_width = 1, border_color = color.gray)
+    table.cell(mtfT, 0, 0, "TF", text_color = color.white, bgcolor = color.new(color.gray, 50), text_size = size.small)
+    table.cell(mtfT, 1, 0, "Bias", text_color = color.white, bgcolor = color.new(color.gray, 50), text_size = size.small)
+
+    table.cell(mtfT, 0, 1, timeframe.period + " (chart)", text_color = color.white, text_size = size.small)
+    table.cell(mtfT, 1, 1, f_biasText(currentTFTrend), text_color = f_biasColor(currentTFTrend), text_size = size.small)
+    table.cell(mtfT, 0, 2, mtfTF1, text_color = color.white, text_size = size.small)
+    table.cell(mtfT, 1, 2, f_biasText(mtfTrend1), text_color = f_biasColor(mtfTrend1), text_size = size.small)
+    table.cell(mtfT, 0, 3, mtfTF2, text_color = color.white, text_size = size.small)
+    table.cell(mtfT, 1, 3, f_biasText(mtfTrend2), text_color = f_biasColor(mtfTrend2), text_size = size.small)
+    table.cell(mtfT, 0, 4, mtfTF3, text_color = color.white, text_size = size.small)
+    table.cell(mtfT, 1, 4, f_biasText(mtfTrend3), text_color = f_biasColor(mtfTrend3), text_size = size.small)
+    table.cell(mtfT, 0, 5, mtfTF4, text_color = color.white, text_size = size.small)
+    table.cell(mtfT, 1, 5, f_biasText(mtfTrend4), text_color = f_biasColor(mtfTrend4), text_size = size.small)
+
+alertcondition(rawSell and sellScore >= alertMinScore, "QT-Price: SELL (scored)", "ERL high swept → bearish MSS, ICT score passed alert threshold")
+alertcondition(rawBuy  and buyScore  >= alertMinScore, "QT-Price: BUY (scored)", "ERL low swept → bullish MSS, ICT score passed alert threshold")
+alertcondition(pbEntrySell, "QT-Price: ENTRY SELL (pullback)", "Quality MSS− then pullback entry")
+alertcondition(pbEntryBuy,  "QT-Price: ENTRY BUY (pullback)",  "Quality MSS+ then pullback entry")
