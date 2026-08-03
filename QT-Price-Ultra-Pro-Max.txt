@@ -190,9 +190,12 @@ f_htfTrend() =>
         htfHigh := phh
     if not na(pll)
         htfLow := pll
-    if not na(htfHigh) and ta.crossover(close, htfHigh)
+    // Call crossover/crossunder every bar (CW10002) — never inside a short-circuit `and`
+    crossUp = ta.crossover(close, htfHigh)
+    crossDn = ta.crossunder(close, htfLow)
+    if not na(htfHigh) and crossUp
         htfState := 1
-    if not na(htfLow)  and ta.crossunder(close, htfLow)
+    if not na(htfLow) and crossDn
         htfState := -1
     htfState
 
@@ -1040,10 +1043,8 @@ if showMTF and barstate.islast
 // ── Trust status dashboard (bottom-left, compact) ─────────────────
 var table trustDash = na
 
-totalBuySignals  = array.get(gradeCounts, 0) + array.get(gradeCounts, 1) + array.get(gradeCounts, 2) +
-    array.get(gradeCounts, 3) + array.get(gradeCounts, 4) + array.get(gradeCounts, 5)
-totalSellSignals = array.get(gradeCounts, 6) + array.get(gradeCounts, 7) + array.get(gradeCounts, 8) +
-    array.get(gradeCounts, 9) + array.get(gradeCounts, 10) + array.get(gradeCounts, 11)
+totalBuySignals  = array.get(gradeCounts, 0) + array.get(gradeCounts, 1) + array.get(gradeCounts, 2) + array.get(gradeCounts, 3) + array.get(gradeCounts, 4) + array.get(gradeCounts, 5)
+totalSellSignals = array.get(gradeCounts, 6) + array.get(gradeCounts, 7) + array.get(gradeCounts, 8) + array.get(gradeCounts, 9) + array.get(gradeCounts, 10) + array.get(gradeCounts, 11)
 
 if showTrustDash and barstate.islast
     if na(trustDash)
