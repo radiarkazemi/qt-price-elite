@@ -296,33 +296,30 @@ def show(name, s: pd.DataFrame):
 
 
 def main():
-    long_df = load(LONG)
-    fresh = load(FRESH)
-    sig = engine(long_df, eval_start=200)
+    try:
+        long_df = load(LONG)
+    except Exception:
+        long_df = load(FALLBACK)
+    sig = engine(long_df, eval_start=300)
     print("LONG", len(long_df), "signals", len(sig))
     show("ALL", sig)
     show("score>=65", sig[sig.score >= 65])
+    # v1.8 pack (no ADX in this light runner — see qt_v16_large_signals.csv for full)
     show(
-        "QUALITY",
+        "v1.8-ish (score/body/excess)",
         sig[
             (sig.score >= 65)
             & (sig.body_atr >= 0.35)
-            & (sig.mss_excess_atr >= 0.15)
-            & (sig.mss_excess_atr <= 0.8)
-            & (sig.bars_since_sweep <= 12)
-            & (
-                ((sig.side == "BUY") & (sig.htf == 1))
-                | ((sig.side == "SELL") & (sig.htf == -1))
-                | (sig.htf == 0)
-            )
+            & (sig.mss_excess_atr >= 0.10)
+            & (sig.mss_excess_atr <= 0.70)
         ],
     )
-    sig200 = engine(fresh, eval_start=len(fresh) - 200)
-    print("\nLAST200", len(sig200))
-    if len(sig200):
-        print(sig200[["t", "side", "grade", "score", "pullback_first", "outcome_30"]].to_string(index=False))
+    sig500 = engine(long_df, eval_start=len(long_df) - 500)
+    print("\nLAST500", len(sig500))
+    if len(sig500):
+        print(sig500[["t", "side", "grade", "score", "pullback_first", "outcome_30"]].to_string(index=False))
     sig.to_csv("research/qt_v16_long_signals.csv", index=False)
-    sig200.to_csv("research/qt_v16_last200_signals.csv", index=False)
+    sig500.to_csv("research/qt_v16_last500_signals.csv", index=False)
 
 
 if __name__ == "__main__":
