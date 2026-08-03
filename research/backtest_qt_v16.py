@@ -5,8 +5,9 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-LONG = "research/xau_1m.csv"
-FRESH = "research/xau_1m_last250.csv"
+LONG = "research/xau_1m_large.csv"  # 7400 GC=F 1m bars
+FRESH = "research/xau_1m_large.csv"
+FALLBACK = "research/xau_1m.csv"
 
 
 def pivothigh(arr, left, right):
