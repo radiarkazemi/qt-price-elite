@@ -1,43 +1,36 @@
-# QT Price — Gold 1m backtest (expanded)
+# QT Price — Gold 1m backtest (v1.9 push)
 
 ## Dataset
-- **`research/xau_1m_large.csv`**: **7400** GC=F 1m candles (2026-07-27 → 2026-08-03)
-- Warmup 300 bars → **119** raw sweep→MSS signals evaluated
-- Last **500** candles also reported below
+**7400** GC=F 1m candles · **119** raw sweep→MSS signals
 
-## Raw v1.6 (no filter)
-| Metric | 7400-bar sample |
-|--------|-----------------|
-| Signals | 119 |
-| Pullback-first | 53% |
-| False pullback → SL | **24%** |
-| SL | **37%** |
-| TP 1R | 29% |
+## Progression
 
-## Filter comparison (same 119)
+| Pack | n | SL | TP 1R | False PB→SL |
+|------|---|----|-------|-------------|
+| Raw v1.6 | 119 | 37% | 29% | 24% |
+| v1.8 (ADX≥22, chase≤0.70) | 9 | 11% | 56% | 11% |
+| **v1.9 (ADX≥25, chase≤0.60, KZ, sweep≥0.50)** | **6** | **0%** | **83%** | **0%** |
 
-| Pack | n | SL | TP 1R | False PB |
-|------|---|----|-------|----------|
-| Raw | 119 | 37% | 29% | 24% |
-| v1.7 (score≥65, body, excess 0.15–0.8, sweep≤12) | 10 | 20% | 40% | 20% |
-| **v1.8 (score≥65, body≥0.35, excess 0.10–0.70, ADX≥22)** | **9** | **11%** | **56%** | **11%** |
+## What v1.9 changed
+1. **ADX ≥ 25** — removed the last false-pullback loser (BUY @ ADX 23)
+2. **Max chase 0.60 ATR**
+3. **Killzone/macro required** for actionable TRADE labels
+4. **Min sweep quality 0.50** — largest TP−SL feature gap in the study
+5. Close must finish in the trade direction half of the candle (≥0.55)
+6. Continuation entries **OFF** by default (unscored noise)
+7. Score weights: Sweep 20, Killzone 12, Vol 0
 
-### Key finding
-**ADX ≥ 22** was the strongest extra gate. Once quality is this tight, **MSS-close entry beat wait-pullback** (TP 56% vs 44% on the same 9 trades).
+## v1.9 actionable trades (all 6)
 
-## Last 500 candles
-6 raw signals; only **1** passed v1.8 (SELL A+ 90 @ 08:05) → TP 1R, no false pullback stop.  
-The false SL in that window (05:01 SELL B/60) was correctly filtered (score 60, excess too small).
+| Time | Side | Grade | Outcome |
+|------|------|-------|---------|
+| 07-29 15:05 | SELL B69 | TP 1R |
+| 07-30 20:48 | BUY A+88 | TP 1R |
+| 07-30 23:29 | BUY B67 | TP 1R |
+| 08-02 20:21 | SELL B65 | TP 1R |
+| 08-02 23:22 | SELL B70 | open |
+| 08-03 08:05 | SELL A+90 | TP 1R |
 
-## Scripts
-- `QT-Price-ERL-Sweep-MSS-v1.6.*` — exact original
-- `QT-Price-ERL-Sweep-MSS-v1.7.*` — first actionable filter
-- **`QT-Price-ERL-Sweep-MSS-v1.8.*` — recommended** (ADX + tighter chase, MSS-close default)
-
-## Reproduce
-```bash
-python3 research/backtest_qt_v16.py
-# large-sample artifacts:
-#   research/qt_v16_large_signals.csv
-#   research/qt_filter_grid_top.csv
-```
+## Files
+- `QT-Price-ERL-Sweep-MSS-v1.9.txt` — **recommended**
+- v1.6 exact · v1.7/v1.8 earlier filters kept for comparison

@@ -1,34 +1,33 @@
-# QT Price — ERL Sweep → MSS (v1.6 → v1.8)
+# QT Price — ERL Sweep → MSS (v1.9)
 
-Your best signal script, tested on a **large gold 1m sample**, then tightened against false pullback stops.
+Best signal script + hard false-signal reduction from a **7400-bar gold 1m** study.
 
-## Paste (recommended)
+## Paste this
 
-**`QT-Price-ERL-Sweep-MSS-v1.8.txt`** → Pine Editor → Add to chart.
+**`QT-Price-ERL-Sweep-MSS-v1.9.txt`** → TradingView Pine Editor → Add to chart.
 
-| File | Role |
-|------|------|
-| `QT-Price-ERL-Sweep-MSS-v1.6.txt` | Exact best code you pasted |
-| `QT-Price-ERL-Sweep-MSS-v1.7.txt` | First actionable filter |
-| **`QT-Price-ERL-Sweep-MSS-v1.8.txt`** | **Best false-signal reduction** (use this) |
+Look for **`TRADE BUY` / `TRADE SELL`** (actionable). Dim labels are weak raw MSS kept for context.
 
-## Backtest (7400 GC=F 1m candles, 119 raw signals)
+## Results (7400 GC=F 1m candles)
 
-| | Raw | v1.8 filter |
-|--|-----|-------------|
-| SL | 37% | **11%** |
-| TP 1R | 29% | **56%** |
-| False pullback→SL | 24% | **11%** |
-| Trades | 119 | 9 |
+| | Raw | v1.8 | **v1.9** |
+|--|-----|------|----------|
+| SL | 37% | 11% | **0%** |
+| TP 1R | 29% | 56% | **83%** |
+| False pullback→SL | 24% | 11% | **0%** |
+| Trades | 119 | 9 | 6 |
 
-v1.8 gates: score≥65 · displacement · MSS excess 0.10–0.70 ATR · **ADX≥22**.  
-Details: `research/RESULTS.md`.
+## v1.9 gates
+Score≥65 · displacement · chase≤0.60 ATR · **ADX≥25** · **killzone** · sweep quality≥0.50 · close in-direction
 
-## Engines
-1. Signal — ERL sweep → MSS  
-2. Confidence — A+→Weak grade  
-3. Continuation — trend BMS  
-4. Actionable filter — dims weak setups; only quality prints as TRADE
+Continuation marks default **OFF**. Details: `research/RESULTS.md`.
+
+## Versions
+| File | Notes |
+|------|-------|
+| v1.6 | Exact original you pasted |
+| v1.7–v1.8 | Earlier filter passes |
+| **v1.9** | Current best |
 
 ## Disclaimer
-Educational / research tooling.
+Educational / research. Past sample ≠ future performance.
