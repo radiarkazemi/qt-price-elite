@@ -1,42 +1,45 @@
-# QT Price — Complete
+# QT Price — ERL Sweep → MSS (v1.6 / v1.7)
 
-Single-file TradingView Pine Script (v6) for ICT-style confluence trading.
+Your best signal script, checked on gold 1m, then tightened against post-signal pullbacks.
 
-## Use this file
+## Paste these
 
-**`QT-Price-Complete.txt`** — paste into TradingView → Pine Editor → Add to chart.
+| File | What |
+|------|------|
+| **`QT-Price-ERL-Sweep-MSS-v1.6.txt`** | Exact best code you pasted (unchanged engines) |
+| **`QT-Price-ERL-Sweep-MSS-v1.7.txt`** | Same + filter for false pullback stops (**recommended**) |
 
-Remove every other QT / Sniper / Signal / PRO / Orca indicator from the chart. One script only.
+TradingView → Pine Editor → paste → Add to chart. Use one QT script at a time.
 
-## What’s inside
+## Engines (v1.6)
 
-| Layer | What it does |
-|--------|----------------|
-| **Core** | ERL sweep → frozen MSS entry |
-| **Trend Guard** | Blocks fading into active impulse |
-| **Strength** | NORMAL / ◆STRONG / ⚡ELITE scoring |
-| **FVG** | Fair Value Gaps (draw + score) |
-| **CISD** | Change in State of Delivery |
-| **MSS** | Market Structure Shift (core + score weight) |
-| **Order Blocks** | Last opposing candle before displacement |
-| **Liquidity** | Equal highs/lows zones + sweep context |
-| **MTF** | Multi-timeframe bias panel |
-| **SL/TP** | On-chart R:R + win-rate dashboard |
+1. **Signal** — ERL sweep → MSS close (always can fire)
+2. **Confidence** — A+→Weak grade (never deletes a signal)
+3. **Continuation** — same-direction structure breaks (unscored)
 
-## Recommended settings
+## What the gold 1m test showed
 
-| Chart | Display mode |
-|-------|----------------|
-| 1m | `Strong+ only` |
-| 5m | `All + dim weak` |
-| 15m | `All + dim weak` |
+- **Last 200** GC=F 1m bars: **2** sweep→MSS signals (BUY B58, SELL A78). Both pulled back first, then hit 1R.
+- **~7.6k bars / 132 signals**: 53% pull back first; **27% stop out**. Weak/chased entries drive most of those failures.
 
-Alerts: prefer **QT STRONG** / **QT ELITE**.
+Full numbers: `research/RESULTS.md`.
 
-## Archive
+## v1.7 — reduce false pullback signals
 
-Older experiments (Elite, PRO v2.x, Sniper, Signal, Orca) live under `archive/` for reference only.
+Default ON:
+
+- Score ≥ 65, real displacement, MSS not over-chased (≤0.8 ATR past level)
+- Weak raw MSS prints **dim**
+- **Wait pullback** entry: quality MSS → wait for retrace → **ENTRY** label
+
+Turn the actionable filter off to behave like plain v1.6 labels.
+
+## Research
+
+```bash
+python3 research/backtest_qt_v16.py
+```
 
 ## Disclaimer
 
-Educational / research tooling. No win-rate is guaranteed. Always validate on your symbol and timeframe.
+Educational / research tooling. Validate on your feed and session.
