@@ -1,6 +1,9 @@
 //@version=6
 // ═══════════════════════════════════════════════════════════════════
-//  QT Price — Ultra Pro Max (v1.1)
+//  QT Price — Ultra Pro Max (v1.1.1)
+//
+//  v1.1.1: CE10088 — Ultra clear/arm helpers REMOVED (inlined). If you still
+//  see f_clearUltraShort/f_armBearFvg in your paste, you have an OLD copy.
 //
 //  v1.1 (research-aligned):
 //    • Defaults = Trust CORE gate only (15m+1H OTE + score≥65 + KZ +
@@ -673,6 +676,7 @@ var float  pbPendLevel = na
 // Captured SL anchors for MSS-close mode (sweep extremes cleared after handlers)
 float mssCloseSellSL = na
 float mssCloseBuySL  = na
+// NOTE: no f_clearUltra*/f_arm* functions — Pine CE10088 forbids := on globals in functions.
 
 // ── Handle SELL signal ────────────────────────────────────────────
 if rawSell
