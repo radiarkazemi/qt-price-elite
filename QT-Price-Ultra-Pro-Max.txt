@@ -674,42 +674,6 @@ var float  pbPendLevel = na
 float mssCloseSellSL = na
 float mssCloseBuySL  = na
 
-f_clearUltraShort() =>
-    ultraHuntShort := false
-    ultraPendShort := false
-    ultraFVGtop    := na
-    ultraFVGbot    := na
-    ultraFvgBar    := na
-
-f_clearUltraLong() =>
-    ultraHuntLong := false
-    ultraPendLong := false
-    ultraFVGtop   := na
-    ultraFVGbot   := na
-    ultraFvgBar   := na
-
-f_armBearFvg() =>
-    ultraHuntShort := false
-    ultraPendShort := true
-    ultraPendLong  := false
-    ultraHuntLong  := false
-    ultraFvgBar    := bar_index
-    ultraFVGtop    := low[2]
-    ultraFVGbot    := high
-    if ultraShowBox
-        box.new(bar_index, low[2], bar_index + ultraWaitBars, high, bgcolor = color.new(cUltra, 82), border_color = color.new(cUltra, 25), border_width = 1)
-
-f_armBullFvg() =>
-    ultraHuntLong  := false
-    ultraPendLong  := true
-    ultraPendShort := false
-    ultraHuntShort := false
-    ultraFvgBar    := bar_index
-    ultraFVGtop    := low
-    ultraFVGbot    := high[2]
-    if ultraShowBox
-        box.new(bar_index, low, bar_index + ultraWaitBars, high[2], bgcolor = color.new(cUltra, 82), border_color = color.new(cUltra, 25), border_width = 1)
-
 // ── Handle SELL signal ────────────────────────────────────────────
 if rawSell
     armedShort := false
@@ -738,7 +702,9 @@ if rawSell
             pbPendLevel := lastPL
 
         else if entryMode == "Ultra FVG reclaim"
-            f_clearUltraLong()
+            // clear long side
+            ultraHuntLong  := false
+            ultraPendLong  := false
             ultraHuntShort := true
             ultraPendShort := false
             ultraMssBar    := bar_index
@@ -753,7 +719,15 @@ if rawSell
             label.new(bar_index, high, "MSS−⚡ " + sellGrade + raidStr, style = label.style_label_down, color = color.new(cSell, 60), textcolor = color.white, size = size.tiny)
             // FVG may complete on the MSS bar itself (Python includes sig_bar)
             if high < low[2]
-                f_armBearFvg()
+                ultraHuntShort := false
+                ultraPendShort := true
+                ultraPendLong  := false
+                ultraHuntLong  := false
+                ultraFvgBar    := bar_index
+                ultraFVGtop    := low[2]
+                ultraFVGbot    := high
+                if ultraShowBox
+                    box.new(bar_index, low[2], bar_index + ultraWaitBars, high, bgcolor = color.new(cUltra, 82), border_color = color.new(cUltra, 25), border_width = 1)
 
     else if showDimS
         label.new(bar_index, high, "SELL " + sellGrade + " (" + str.tostring(sellScore) + ")", style = label.style_label_down, color = color.new(cSell, 75), textcolor = color.gray, size = size.tiny)
@@ -786,7 +760,9 @@ if rawBuy
             pbPendLevel := lastPH
 
         else if entryMode == "Ultra FVG reclaim"
-            f_clearUltraShort()
+            // clear short side
+            ultraHuntShort := false
+            ultraPendShort := false
             ultraHuntLong  := true
             ultraPendLong  := false
             ultraMssBar    := bar_index
@@ -800,7 +776,15 @@ if rawBuy
             raidStrB = asiaRaidBuy ? " ★Asia" : ""
             label.new(bar_index, low, "MSS+⚡ " + buyGrade + raidStrB, style = label.style_label_up, color = color.new(cBuy, 60), textcolor = color.white, size = size.tiny)
             if low > high[2]
-                f_armBullFvg()
+                ultraHuntLong  := false
+                ultraPendLong  := true
+                ultraPendShort := false
+                ultraHuntShort := false
+                ultraFvgBar    := bar_index
+                ultraFVGtop    := low
+                ultraFVGbot    := high[2]
+                if ultraShowBox
+                    box.new(bar_index, low, bar_index + ultraWaitBars, high[2], bgcolor = color.new(cUltra, 82), border_color = color.new(cUltra, 25), border_width = 1)
 
     else if showDimB
         label.new(bar_index, low, "BUY " + buyGrade + " (" + str.tostring(buyScore) + ")", style = label.style_label_up, color = color.new(cBuy, 75), textcolor = color.gray, size = size.tiny)
@@ -823,24 +807,56 @@ ultraEntryBuy  = false
 // Hunt forward for bear FVG after MSS sell
 if entryMode == "Ultra FVG reclaim" and ultraHuntShort and not ultraPendShort and not na(ultraMssBar)
     if high >= ultraSL
-        f_clearUltraShort()
+        ultraHuntShort := false
+        ultraPendShort := false
+        ultraFVGtop    := na
+        ultraFVGbot    := na
+        ultraFvgBar    := na
     else if bar_index > ultraMssBar and bar_index - ultraMssBar > fvgWindow
         if showWeakRaw
             label.new(bar_index, high, "MSS−\nno FVG", style = label.style_label_down, color = color.new(color.gray, 45), textcolor = color.white, size = size.tiny)
-        f_clearUltraShort()
+        ultraHuntShort := false
+        ultraPendShort := false
+        ultraFVGtop    := na
+        ultraFVGbot    := na
+        ultraFvgBar    := na
     else if bar_index > ultraMssBar and high < low[2]
-        f_armBearFvg()
+        ultraHuntShort := false
+        ultraPendShort := true
+        ultraPendLong  := false
+        ultraHuntLong  := false
+        ultraFvgBar    := bar_index
+        ultraFVGtop    := low[2]
+        ultraFVGbot    := high
+        if ultraShowBox
+            box.new(bar_index, low[2], bar_index + ultraWaitBars, high, bgcolor = color.new(cUltra, 82), border_color = color.new(cUltra, 25), border_width = 1)
 
 // Hunt forward for bull FVG after MSS buy
 if entryMode == "Ultra FVG reclaim" and ultraHuntLong and not ultraPendLong and not na(ultraMssBar)
     if low <= ultraSL
-        f_clearUltraLong()
+        ultraHuntLong := false
+        ultraPendLong := false
+        ultraFVGtop   := na
+        ultraFVGbot   := na
+        ultraFvgBar   := na
     else if bar_index > ultraMssBar and bar_index - ultraMssBar > fvgWindow
         if showWeakRaw
             label.new(bar_index, low, "MSS+\nno FVG", style = label.style_label_up, color = color.new(color.gray, 45), textcolor = color.white, size = size.tiny)
-        f_clearUltraLong()
+        ultraHuntLong := false
+        ultraPendLong := false
+        ultraFVGtop   := na
+        ultraFVGbot   := na
+        ultraFvgBar   := na
     else if bar_index > ultraMssBar and low > high[2]
-        f_armBullFvg()
+        ultraHuntLong  := false
+        ultraPendLong  := true
+        ultraPendShort := false
+        ultraHuntShort := false
+        ultraFvgBar    := bar_index
+        ultraFVGtop    := low
+        ultraFVGbot    := high[2]
+        if ultraShowBox
+            box.new(bar_index, low, bar_index + ultraWaitBars, high[2], bgcolor = color.new(cUltra, 82), border_color = color.new(cUltra, 25), border_width = 1)
 
 // Reclaim confirm — matches Python: tap zone + close beyond far edge
 if ultraPendShort and not na(ultraFvgBar) and bar_index > ultraFvgBar
@@ -856,7 +872,11 @@ if ultraPendShort and not na(ultraFvgBar) and bar_index > ultraFvgBar
     if uInvalid or uTimeOut
         if uTimeOut and not uInvalid and showWeakRaw
             label.new(bar_index, nz(ultraFVGtop, high), "ULTRA\nEXPIRED", style = label.style_label_down, color = color.new(color.gray, 40), textcolor = color.white, size = size.tiny)
-        f_clearUltraShort()
+        ultraHuntShort := false
+        ultraPendShort := false
+        ultraFVGtop    := na
+        ultraFVGbot    := na
+        ultraFvgBar    := na
     else if confirmed
         ultraEntrySell := true
         ultraSellCount += 1
@@ -865,7 +885,11 @@ if ultraPendShort and not na(ultraFvgBar) and bar_index > ultraFvgBar
             style = label.style_label_down, color = color.new(cUltra, 0), textcolor = color.black, size = size.normal)
         if ultraScore >= alertMinScore
             alert("QT-Ultra ULTRA SELL " + ultraGrade + " (" + str.tostring(ultraScore) + ")" + raidMark, alert.freq_once_per_bar_close)
-        f_clearUltraShort()
+        ultraHuntShort := false
+        ultraPendShort := false
+        ultraFVGtop    := na
+        ultraFVGbot    := na
+        ultraFvgBar    := na
 
 if ultraPendLong and not na(ultraFvgBar) and bar_index > ultraFvgBar
     bool uTimeOutB   = bar_index - ultraFvgBar > ultraWaitBars
@@ -880,7 +904,11 @@ if ultraPendLong and not na(ultraFvgBar) and bar_index > ultraFvgBar
     if uInvalidB or uTimeOutB
         if uTimeOutB and not uInvalidB and showWeakRaw
             label.new(bar_index, nz(ultraFVGbot, low), "ULTRA\nEXPIRED", style = label.style_label_up, color = color.new(color.gray, 40), textcolor = color.white, size = size.tiny)
-        f_clearUltraLong()
+        ultraHuntLong := false
+        ultraPendLong := false
+        ultraFVGtop   := na
+        ultraFVGbot   := na
+        ultraFvgBar   := na
     else if confirmedB
         ultraEntryBuy := true
         ultraBuyCount += 1
@@ -889,7 +917,11 @@ if ultraPendLong and not na(ultraFvgBar) and bar_index > ultraFvgBar
             style = label.style_label_up, color = color.new(cUltra, 0), textcolor = color.black, size = size.normal)
         if ultraScore >= alertMinScore
             alert("QT-Ultra ULTRA BUY " + ultraGrade + " (" + str.tostring(ultraScore) + ")" + raidMarkB, alert.freq_once_per_bar_close)
-        f_clearUltraLong()
+        ultraHuntLong := false
+        ultraPendLong := false
+        ultraFVGtop   := na
+        ultraFVGbot   := na
+        ultraFvgBar   := na
 
 // ═══════════════════════════════════════════════════════════════════
 //  LEGACY PULLBACK ENGINE (only active in "Wait pullback" mode)
