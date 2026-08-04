@@ -1,5 +1,10 @@
 # Why Ultra Pro Max is Better than Trust v2.0 — Design Analysis
 
+> **v1.1 note:** The Pine script now matches the researched Python entry rule
+> (forward FVG hunt + far-edge confirm). Defaults are the Trust **CORE** gate,
+> not the FULL-spec stack that collapsed to n=2. See `ULTRA_PRO_RESULTS.md`.
+
+
 ## What Trust v2.0 Got Right
 
 Trust v2.0 made a single decisive architectural improvement: it moved the

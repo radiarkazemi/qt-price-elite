@@ -1,39 +1,29 @@
 //@version=6
 // ═══════════════════════════════════════════════════════════════════
-//  QT Price — Ultra Pro Max (v1.0)
+//  QT Price — Ultra Pro Max (v1.1)
 //
-//  WHY ULTRA EXISTS:
-//    Trust v2.0 solved the FILTER problem — it tells you WHEN NOT to
-//    trade: by requiring 15m+1H premium/discount alignment, killzone,
-//    ADX floor, and sweep quality, it raised expectancy from −0.09R
-//    to near zero or better on the research dataset. But the entry
-//    model it inherited — "enter at MSS close or wait for a generic
-//    pullback to the broken level" — still accepts wide-ranging,
-//    structurally ambiguous timing. The primary remaining cause of
-//    stopped-out Trust signals is entering BEFORE the institutional
-//    algorithm has shown its hand at the Fair Value Gap.
+//  v1.1 (research-aligned):
+//    • Defaults = Trust CORE gate only (15m+1H OTE + score≥65 + KZ +
+//      no London flush). Sweep/ADX/excess/disp refinements OFF by
+//      default — the FULL stack collapsed to n=2 / train −1.01R.
+//    • Ultra entry matches the Python backtest rule:
+//        after qual MSS → hunt FORWARD ≤ fvgWindow bars for a
+//        3-candle displacement FVG → wait ≤ ultraWaitBars from the
+//        FVG bar → enter on tap + close beyond the far gap boundary.
+//      Optional bodyFrac filter defaults OFF (0.0).
+//    • MSS-close SL bug fixed (sweep extreme captured before clear).
 //
-//    Ultra fixes the ENTRY problem: after the Trust filters confirm
-//    the setup is valid, the Ultra engine searches for the FVG created
-//    by the displacement move (bull: low > high[2]; bear: high < low[2]),
-//    arms that zone, and only enters when price RE-ENTERS the exact
-//    gap with a confirming close (close in trade direction, body
-//    fraction ≥ input). This is the micro-structural equivalent of
-//    waiting for the market to prove it values the gap — not just that
-//    it broke a level. Trust filters stay unchanged; Ultra only
-//    replaces what happens AFTER the signal qualifies.
-//
-//  ARCHITECTURE (4 Engines + Trust):
-//    1. Signal Engine     — ERL sweep → 1m MSS (unchanged from v1.6)
-//    2. Confidence Engine — ICT composite score 0–100 (unchanged)
-//    3. Trust Filter      — 15m+1H OTE, KZ, ADX, session (unchanged)
+//  ARCHITECTURE:
+//    1. Signal Engine     — ERL sweep → 1m MSS
+//    2. Confidence Engine — ICT composite score 0–100
+//    3. Trust Filter      — CORE by default (OTE + score + KZ + flush)
 //    4. Continuation Engine — quality-gated swing continuation
-//    5. Ultra Entry Engine  — NEW: displacement FVG reclaim after qual MSS
+//    5. Ultra Entry Engine — displacement FVG reclaim (tested rule)
 //
-//  Research baseline: research/ULTRA_PRO_RESULTS.md.
-//  Walk-forward winner: FVG-reclaim gate, score≥65, avoid London flush,
-//  HTF P/D — fvgWindow=3, ultraWaitBars=12, bodyFrac≥0.55.
-//  Paper-trade ≥30 signals on your broker feed before sizing real money.
+//  Evidence: research/ULTRA_PRO_RESULTS.md, research/ULTRA_WHY.md.
+//  Honest caveat: gated Ultra vs Trust is n≈3 on ~1 week GC=F —
+//  FVG beat wait-to-level, not a proven 10× edge. Paper ≥30 ULTRA
+//  entries on your broker before real size.
 // ═══════════════════════════════════════════════════════════════════
 indicator("QT Price — Ultra Pro Max", "QT-Ultra", overlay = true, max_lines_count = 500, max_labels_count = 500, max_boxes_count = 200)
 
@@ -67,15 +57,18 @@ oteLookbackHTF   = input.int(20, "HTF OTE lookback (bars on that TF)", minval = 
 requireKZTrade   = input.bool(true, "Require killzone/macro for TRADE", group = grpTrust,
     tooltip = "Additive with OTE. Best combo in study: ote+kz+score65.")
 minTradeScore    = input.int(65, "Min score for actionable TRADE", minval = 0, maxval = 100, group = grpTrust)
-requireDisp      = input.bool(true, "Require displacement body ≥ Disp setting", group = grpTrust)
-maxChaseATR      = input.float(0.70, "Max MSS chase (x ATR beyond broken level)", minval = 0.2, maxval = 3.0, step = 0.05, group = grpTrust)
-minExcessATR     = input.float(0.15, "Min MSS excess (x ATR)", minval = 0.0, maxval = 1.0, step = 0.05, group = grpTrust)
-minSweepScore    = input.float(0.50, "Min sweep quality score (0–1)", minval = 0.0, maxval = 1.0, step = 0.05, group = grpTrust,
-    tooltip = "Raised to 0.50 — weak sweeps predict false-pullback stops (autopsy p=0.007).")
-minADXTrade      = input.float(18.0, "Min ADX for TRADE", minval = 0.0, maxval = 40.0, step = 1.0, group = grpTrust,
-    tooltip = "Chop floor. 0 disables.")
+requireDisp      = input.bool(false, "Require displacement body ≥ Disp setting (FULL-spec opt-in)", group = grpTrust,
+    tooltip = "OFF by default. FULL-spec AND of refinements → n=2 on research sample. Opt-in only.")
+maxChaseATR      = input.float(3.0, "Max MSS chase (x ATR beyond broken level)", minval = 0.2, maxval = 3.0, step = 0.05, group = grpTrust,
+    tooltip = "CORE default 3.0 = effectively off. Research FULL used 0.70.")
+minExcessATR     = input.float(0.0, "Min MSS excess (x ATR)", minval = 0.0, maxval = 1.0, step = 0.05, group = grpTrust,
+    tooltip = "CORE default 0 = off. Research FULL used 0.15.")
+minSweepScore    = input.float(0.0, "Min sweep quality score (0–1)", minval = 0.0, maxval = 1.0, step = 0.05, group = grpTrust,
+    tooltip = "CORE default 0 = off. Autopsy liked ≥0.50 as an opt-in — AND with other FULL gates starves trades.")
+minADXTrade      = input.float(0.0, "Min ADX for TRADE", minval = 0.0, maxval = 40.0, step = 1.0, group = grpTrust,
+    tooltip = "CORE default 0 = off. Set 18 for chop floor (FULL-spec opt-in).")
 avoidLondonFlush = input.bool(true, "Avoid 03:00–08:00 NY (London flush window)", group = grpTrust,
-    tooltip = "Autopsy: 03–08 ET had 29–33% WR vs 60%+ NY morning. Blocks London-open false pullbacks.")
+    tooltip = "Autopsy: 03–08 ET had 29–33% WR vs 60%+ NY morning. Part of CORE gate — keep ON.")
 requireHTF       = input.bool(false, "Require HTF BOS aligned (NOT recommended)", group = grpTrust,
     tooltip = "Study: HTF BOS-only gates HURT expectancy (−0.43R). Keep OFF. Use 15m+1H OTE instead.")
 showExpired      = input.bool(true, "Show EXPIRED labels", group = grpTrust)
@@ -87,12 +80,13 @@ cRejected        = input.color(color.orange, "Rejected label color", group = grp
 grpUltra = "Ultra Entry Engine"
 entryMode = input.string("Ultra FVG reclaim", "Entry mode",
     options = ["Ultra FVG reclaim", "Wait pullback", "MSS close"], group = grpUltra,
-    tooltip = "Ultra FVG reclaim (default + research-preferred): find the displacement FVG, wait for price to reclaim it with a confirmed close. Wait pullback: legacy v2.0 pullback-to-level. MSS close: immediate entry on MSS bar.")
-fvgWindow        = input.int(3, "FVG window: bars to scan for displacement FVG", minval = 1, maxval = 8, group = grpUltra,
-    tooltip = "Scans the current bar plus the N−1 bars before it for a 3-candle displacement gap after the MSS.")
-ultraWaitBars    = input.int(12, "Max bars to wait for FVG reclaim tap", minval = 3, maxval = 50, group = grpUltra)
-ultraMinBodyFrac = input.float(0.55, "Min body fraction for FVG confirm candle", minval = 0.0, maxval = 1.0, step = 0.05, group = grpUltra,
-    tooltip = "Candle that taps the FVG must close in the trade direction with this body fraction.")
+    tooltip = "Ultra (default): hunt FORWARD for displacement FVG after MSS, enter on tap + close beyond far gap edge (matches research). Wait pullback: legacy. MSS close: immediate.")
+fvgWindow        = input.int(3, "FVG formation window after MSS (bars forward)", minval = 0, maxval = 8, group = grpUltra,
+    tooltip = "Matches research: first displacement FVG completing on bars [MSS … MSS+window].")
+ultraWaitBars    = input.int(12, "Max bars after FVG for reclaim", minval = 3, maxval = 50, group = grpUltra,
+    tooltip = "Timeout starts at FVG completion bar, not MSS bar (matches research).")
+ultraMinBodyFrac = input.float(0.0, "Optional min body fraction on confirm (0 = off)", minval = 0.0, maxval = 1.0, step = 0.05, group = grpUltra,
+    tooltip = "Research confirm = tap + close beyond far FVG edge ONLY. BodyFrac was never in the tuning grid — keep 0 unless you opt in.")
 ultraShowBox     = input.bool(true, "Draw FVG zone box", group = grpUltra)
 cUltra           = input.color(#00CFFF, "ULTRA entry / zone color", group = grpUltra)
 pbWaitBars       = input.int(8,    "  [Pullback mode] Pullback wait bars", minval = 1, maxval = 30, group = grpUltra)
@@ -641,22 +635,22 @@ bool asiaRaidSell = qualSell and not na(asiaHiLocked) and math.abs(sweepHiPx - a
 bool asiaRaidBuy  = qualBuy  and not na(asiaLoLocked) and math.abs(sweepLoPx - asiaLoLocked) <= asiaRaidATR * atr14
 
 // ═══════════════════════════════════════════════════════════════════
-//  ENGINE 4 — ULTRA ENTRY ENGINE
+//  ENGINE 4 — ULTRA ENTRY ENGINE (v1.1 — matches research Python)
 //
-//  State machine:
-//    ARM  : qualSell/qualBuy fires with entryMode == "Ultra FVG reclaim"
-//           → scan last fvgWindow bars for a displacement FVG
-//           → if found, arm the FVG zone
-//    TAP  : price enters the zone (high >= fvgBot for short;
-//           low <= fvgTop for long)
-//    FIRE : confirming candle closes in trade direction with
-//           body fraction >= ultraMinBodyFrac
-//    KILL : SL swept (high >= ultraSL for short) OR timeout
+//  State machine (SELL mirrored for BUY):
+//    HUNT : qual MSS → look FORWARD ≤ fvgWindow bars for bear FVG
+//           (high < low[2]); FVG may complete on the MSS bar itself
+//    ARM  : FVG found → save zone; wait ≤ ultraWaitBars from FVG bar
+//    FIRE : high >= fvgBot AND close < fvgTop  (+ optional bodyFrac)
+//    KILL : SL swept OR hunt/reclaim timeout
 // ═══════════════════════════════════════════════════════════════════
 
+var bool   ultraHuntShort = false
+var bool   ultraHuntLong  = false
 var bool   ultraPendShort = false
 var bool   ultraPendLong  = false
-var int    ultraArmBar    = na
+var int    ultraMssBar    = na
+var int    ultraFvgBar    = na
 var float  ultraFVGtop    = na
 var float  ultraFVGbot    = na
 var float  ultraSL        = na
@@ -676,9 +670,50 @@ var string pbPendGrade = ""
 var float  pbWorst     = na
 var float  pbPendLevel = na
 
+// Captured SL anchors for MSS-close mode (sweep extremes cleared after handlers)
+float mssCloseSellSL = na
+float mssCloseBuySL  = na
+
+f_clearUltraShort() =>
+    ultraHuntShort := false
+    ultraPendShort := false
+    ultraFVGtop    := na
+    ultraFVGbot    := na
+    ultraFvgBar    := na
+
+f_clearUltraLong() =>
+    ultraHuntLong := false
+    ultraPendLong := false
+    ultraFVGtop   := na
+    ultraFVGbot   := na
+    ultraFvgBar   := na
+
+f_armBearFvg() =>
+    ultraHuntShort := false
+    ultraPendShort := true
+    ultraPendLong  := false
+    ultraHuntLong  := false
+    ultraFvgBar    := bar_index
+    ultraFVGtop    := low[2]
+    ultraFVGbot    := high
+    if ultraShowBox
+        box.new(bar_index, low[2], bar_index + ultraWaitBars, high, bgcolor = color.new(cUltra, 82), border_color = color.new(cUltra, 25), border_width = 1)
+
+f_armBullFvg() =>
+    ultraHuntLong  := false
+    ultraPendLong  := true
+    ultraPendShort := false
+    ultraHuntShort := false
+    ultraFvgBar    := bar_index
+    ultraFVGtop    := low
+    ultraFVGbot    := high[2]
+    if ultraShowBox
+        box.new(bar_index, low, bar_index + ultraWaitBars, high[2], bgcolor = color.new(cUltra, 82), border_color = color.new(cUltra, 25), border_width = 1)
+
 // ── Handle SELL signal ────────────────────────────────────────────
 if rawSell
     armedShort := false
+    mssCloseSellSL := sweepHiPx + slAtrM * atr14
     bool showFullS = (not useActionFilter) or qualSell
     bool showDimS  = useActionFilter and showWeakRaw and not qualSell
     sIdx = f_gradeIdx(sellGrade) + 6
@@ -696,37 +731,29 @@ if rawSell
             pbPendShort := true
             pbPendLong  := false
             pbPendBar   := bar_index
-            pbPendSL    := sweepHiPx + slAtrM * atr14
+            pbPendSL    := mssCloseSellSL
             pbWorst     := high
             pbPendScore := nz(sellScore, 0)
             pbPendGrade := sellGrade
             pbPendLevel := lastPL
 
         else if entryMode == "Ultra FVG reclaim"
-            // Scan backward for a bearish displacement FVG: high[n] < low[n+2]
-            float fvgT = na
-            float fvgB = na
-            for n = 0 to fvgWindow - 1
-                if na(fvgB) and high[n] < low[n + 2]
-                    fvgT := low[n + 2]
-                    fvgB := high[n]
-
-            if not na(fvgB)
-                ultraPendShort := true
-                ultraPendLong  := false
-                ultraArmBar    := bar_index
-                ultraFVGtop    := fvgT
-                ultraFVGbot    := fvgB
-                ultraSL        := sweepHiPx + slAtrM * atr14
-                ultraScore     := nz(sellScore, 0)
-                ultraGrade     := sellGrade
-                ultraAsiaRaid  := asiaRaidSell
-                raidStr = asiaRaidSell ? " ★Asia" : ""
-                label.new(bar_index, high, "MSS−⚡ " + sellGrade + raidStr, style = label.style_label_down, color = color.new(cSell, 60), textcolor = color.white, size = size.tiny)
-                if ultraShowBox
-                    box.new(bar_index, fvgT, bar_index + ultraWaitBars, fvgB, bgcolor = color.new(cUltra, 82), border_color = color.new(cUltra, 25), border_width = 1)
-            else
-                label.new(bar_index, high, "MSS− " + sellGrade + " (no FVG)", style = label.style_label_down, color = color.new(cSell, 75), textcolor = color.gray, size = size.tiny)
+            f_clearUltraLong()
+            ultraHuntShort := true
+            ultraPendShort := false
+            ultraMssBar    := bar_index
+            ultraFvgBar    := na
+            ultraFVGtop    := na
+            ultraFVGbot    := na
+            ultraSL        := mssCloseSellSL
+            ultraScore     := nz(sellScore, 0)
+            ultraGrade     := sellGrade
+            ultraAsiaRaid  := asiaRaidSell
+            raidStr = asiaRaidSell ? " ★Asia" : ""
+            label.new(bar_index, high, "MSS−⚡ " + sellGrade + raidStr, style = label.style_label_down, color = color.new(cSell, 60), textcolor = color.white, size = size.tiny)
+            // FVG may complete on the MSS bar itself (Python includes sig_bar)
+            if high < low[2]
+                f_armBearFvg()
 
     else if showDimS
         label.new(bar_index, high, "SELL " + sellGrade + " (" + str.tostring(sellScore) + ")", style = label.style_label_down, color = color.new(cSell, 75), textcolor = color.gray, size = size.tiny)
@@ -734,6 +761,7 @@ if rawSell
 // ── Handle BUY signal ─────────────────────────────────────────────
 if rawBuy
     armedLong := false
+    mssCloseBuySL := sweepLoPx - slAtrM * atr14
     bool showFullB = (not useActionFilter) or qualBuy
     bool showDimB  = useActionFilter and showWeakRaw and not qualBuy
     bIdx = f_gradeIdx(buyGrade)
@@ -751,37 +779,28 @@ if rawBuy
             pbPendLong  := true
             pbPendShort := false
             pbPendBar   := bar_index
-            pbPendSL    := sweepLoPx - slAtrM * atr14
+            pbPendSL    := mssCloseBuySL
             pbWorst     := low
             pbPendScore := nz(buyScore, 0)
             pbPendGrade := buyGrade
             pbPendLevel := lastPH
 
         else if entryMode == "Ultra FVG reclaim"
-            // Scan backward for a bullish displacement FVG: low[n] > high[n+2]
-            float fvgTb = na
-            float fvgBb = na
-            for n = 0 to fvgWindow - 1
-                if na(fvgBb) and low[n] > high[n + 2]
-                    fvgTb := low[n]
-                    fvgBb := high[n + 2]
-
-            if not na(fvgBb)
-                ultraPendLong  := true
-                ultraPendShort := false
-                ultraArmBar    := bar_index
-                ultraFVGtop    := fvgTb
-                ultraFVGbot    := fvgBb
-                ultraSL        := sweepLoPx - slAtrM * atr14
-                ultraScore     := nz(buyScore, 0)
-                ultraGrade     := buyGrade
-                ultraAsiaRaid  := asiaRaidBuy
-                raidStrB = asiaRaidBuy ? " ★Asia" : ""
-                label.new(bar_index, low, "MSS+⚡ " + buyGrade + raidStrB, style = label.style_label_up, color = color.new(cBuy, 60), textcolor = color.white, size = size.tiny)
-                if ultraShowBox
-                    box.new(bar_index, fvgTb, bar_index + ultraWaitBars, fvgBb, bgcolor = color.new(cUltra, 82), border_color = color.new(cUltra, 25), border_width = 1)
-            else
-                label.new(bar_index, low, "MSS+ " + buyGrade + " (no FVG)", style = label.style_label_up, color = color.new(cBuy, 75), textcolor = color.gray, size = size.tiny)
+            f_clearUltraShort()
+            ultraHuntLong  := true
+            ultraPendLong  := false
+            ultraMssBar    := bar_index
+            ultraFvgBar    := na
+            ultraFVGtop    := na
+            ultraFVGbot    := na
+            ultraSL        := mssCloseBuySL
+            ultraScore     := nz(buyScore, 0)
+            ultraGrade     := buyGrade
+            ultraAsiaRaid  := asiaRaidBuy
+            raidStrB = asiaRaidBuy ? " ★Asia" : ""
+            label.new(bar_index, low, "MSS+⚡ " + buyGrade + raidStrB, style = label.style_label_up, color = color.new(cBuy, 60), textcolor = color.white, size = size.tiny)
+            if low > high[2]
+                f_armBullFvg()
 
     else if showDimB
         label.new(bar_index, low, "BUY " + buyGrade + " (" + str.tostring(buyScore) + ")", style = label.style_label_up, color = color.new(cBuy, 75), textcolor = color.gray, size = size.tiny)
@@ -795,29 +814,50 @@ if rawBuy
     liqPoolLong := na
 
 // ═══════════════════════════════════════════════════════════════════
-//  ULTRA ENGINE STATE MACHINE (runs every bar while armed)
+//  ULTRA HUNT + RECLAIM (every bar)
 // ═══════════════════════════════════════════════════════════════════
 
 ultraEntrySell = false
 ultraEntryBuy  = false
 
-// Short: tap = price rallies into the bear FVG zone (high >= fvgBot)
-//        confirm = bear close with strong body
-if ultraPendShort and not na(ultraArmBar) and bar_index > ultraArmBar
-    bool uTimeOut   = bar_index - ultraArmBar > ultraWaitBars
+// Hunt forward for bear FVG after MSS sell
+if entryMode == "Ultra FVG reclaim" and ultraHuntShort and not ultraPendShort and not na(ultraMssBar)
+    if high >= ultraSL
+        f_clearUltraShort()
+    else if bar_index > ultraMssBar and bar_index - ultraMssBar > fvgWindow
+        if showWeakRaw
+            label.new(bar_index, high, "MSS−\nno FVG", style = label.style_label_down, color = color.new(color.gray, 45), textcolor = color.white, size = size.tiny)
+        f_clearUltraShort()
+    else if bar_index > ultraMssBar and high < low[2]
+        f_armBearFvg()
+
+// Hunt forward for bull FVG after MSS buy
+if entryMode == "Ultra FVG reclaim" and ultraHuntLong and not ultraPendLong and not na(ultraMssBar)
+    if low <= ultraSL
+        f_clearUltraLong()
+    else if bar_index > ultraMssBar and bar_index - ultraMssBar > fvgWindow
+        if showWeakRaw
+            label.new(bar_index, low, "MSS+\nno FVG", style = label.style_label_up, color = color.new(color.gray, 45), textcolor = color.white, size = size.tiny)
+        f_clearUltraLong()
+    else if bar_index > ultraMssBar and low > high[2]
+        f_armBullFvg()
+
+// Reclaim confirm — matches Python: tap zone + close beyond far edge
+if ultraPendShort and not na(ultraFvgBar) and bar_index > ultraFvgBar
+    bool uTimeOut   = bar_index - ultraFvgBar > ultraWaitBars
     bool uInvalid   = high >= ultraSL
     float uRng      = math.max(high - low, syminfo.mintick)
     float uBF       = math.abs(close - open) / uRng
     bool  tapped    = high >= ultraFVGbot
-    bool  confirmed = close < open and uBF >= ultraMinBodyFrac
+    bool  beyondFar = close < ultraFVGtop
+    bool  bodyOK    = ultraMinBodyFrac <= 0.0 or (close < open and uBF >= ultraMinBodyFrac)
+    bool  confirmed = tapped and beyondFar and bodyOK
 
     if uInvalid or uTimeOut
         if uTimeOut and not uInvalid and showWeakRaw
             label.new(bar_index, nz(ultraFVGtop, high), "ULTRA\nEXPIRED", style = label.style_label_down, color = color.new(color.gray, 40), textcolor = color.white, size = size.tiny)
-        ultraPendShort := false
-        ultraFVGtop    := na
-        ultraFVGbot    := na
-    else if tapped and confirmed
+        f_clearUltraShort()
+    else if confirmed
         ultraEntrySell := true
         ultraSellCount += 1
         raidMark = ultraAsiaRaid ? " ★Asia" : ""
@@ -825,27 +865,23 @@ if ultraPendShort and not na(ultraArmBar) and bar_index > ultraArmBar
             style = label.style_label_down, color = color.new(cUltra, 0), textcolor = color.black, size = size.normal)
         if ultraScore >= alertMinScore
             alert("QT-Ultra ULTRA SELL " + ultraGrade + " (" + str.tostring(ultraScore) + ")" + raidMark, alert.freq_once_per_bar_close)
-        ultraPendShort := false
-        ultraFVGtop    := na
-        ultraFVGbot    := na
+        f_clearUltraShort()
 
-// Long: tap = price drops into the bull FVG zone (low <= fvgTop)
-//       confirm = bull close with strong body
-if ultraPendLong and not na(ultraArmBar) and bar_index > ultraArmBar
-    bool uTimeOutB   = bar_index - ultraArmBar > ultraWaitBars
+if ultraPendLong and not na(ultraFvgBar) and bar_index > ultraFvgBar
+    bool uTimeOutB   = bar_index - ultraFvgBar > ultraWaitBars
     bool uInvalidB   = low <= ultraSL
     float uRngB      = math.max(high - low, syminfo.mintick)
     float uBFB       = math.abs(close - open) / uRngB
     bool  tappedB    = low <= ultraFVGtop
-    bool  confirmedB = close > open and uBFB >= ultraMinBodyFrac
+    bool  beyondFarB = close > ultraFVGbot
+    bool  bodyOKB    = ultraMinBodyFrac <= 0.0 or (close > open and uBFB >= ultraMinBodyFrac)
+    bool  confirmedB = tappedB and beyondFarB and bodyOKB
 
     if uInvalidB or uTimeOutB
         if uTimeOutB and not uInvalidB and showWeakRaw
             label.new(bar_index, nz(ultraFVGbot, low), "ULTRA\nEXPIRED", style = label.style_label_up, color = color.new(color.gray, 40), textcolor = color.white, size = size.tiny)
-        ultraPendLong := false
-        ultraFVGtop   := na
-        ultraFVGbot   := na
-    else if tappedB and confirmedB
+        f_clearUltraLong()
+    else if confirmedB
         ultraEntryBuy := true
         ultraBuyCount += 1
         raidMarkB = ultraAsiaRaid ? " ★Asia" : ""
@@ -853,9 +889,7 @@ if ultraPendLong and not na(ultraArmBar) and bar_index > ultraArmBar
             style = label.style_label_up, color = color.new(cUltra, 0), textcolor = color.black, size = size.normal)
         if ultraScore >= alertMinScore
             alert("QT-Ultra ULTRA BUY " + ultraGrade + " (" + str.tostring(ultraScore) + ")" + raidMarkB, alert.freq_once_per_bar_close)
-        ultraPendLong := false
-        ultraFVGtop   := na
-        ultraFVGbot   := na
+        f_clearUltraLong()
 
 // ═══════════════════════════════════════════════════════════════════
 //  LEGACY PULLBACK ENGINE (only active in "Wait pullback" mode)
@@ -941,10 +975,8 @@ nearestAbove(float ref) =>
 
 newTrade = false
 
-// sweepHiPx/sweepLoPx already cleared above; for MSS-close mode they
-// are still valid here because the cleanup runs after this block only
-// when a different rawSell/rawBuy fires. Ultra/pullback modes use
-// the saved ultraSL / pbPendSL instead.
+// MSS-close uses mssCloseSellSL/BuySL captured BEFORE sweep extremes were cleared.
+// Ultra / pullback modes use saved ultraSL / pbPendSL.
 fireSellSLTP = ultraEntrySell or pbEntrySell or (entryMode == "MSS close" and rawSell and ((not useActionFilter) or qualSell))
 fireBuySLTP  = ultraEntryBuy  or pbEntryBuy  or (entryMode == "MSS close" and rawBuy  and ((not useActionFilter) or qualBuy))
 
@@ -952,7 +984,7 @@ if showSLTP and fireSellSLTP
     trdOn   := true
     trdLong := false
     trdEn   := close
-    trdSL   := ultraEntrySell ? ultraSL : (pbEntrySell ? pbPendSL : nz(sweepHiPx, close) + slAtrM * atr14)
+    trdSL   := ultraEntrySell ? ultraSL : (pbEntrySell ? pbPendSL : mssCloseSellSL)
     risk     = math.max(trdSL - trdEn, syminfo.mintick)
     tgt      = nearestBelow(trdEn)
     trdTP   := not na(tgt) and (trdEn - tgt) >= risk ? tgt : trdEn - rrFall * risk
@@ -962,7 +994,7 @@ if showSLTP and fireBuySLTP
     trdOn   := true
     trdLong := true
     trdEn   := close
-    trdSL   := ultraEntryBuy ? ultraSL : (pbEntryBuy ? pbPendSL : nz(sweepLoPx, close) - slAtrM * atr14)
+    trdSL   := ultraEntryBuy ? ultraSL : (pbEntryBuy ? pbPendSL : mssCloseBuySL)
     riskB    = math.max(trdEn - trdSL, syminfo.mintick)
     tgtB     = nearestAbove(trdEn)
     trdTP   := not na(tgtB) and (tgtB - trdEn) >= riskB ? tgtB : trdEn + rrFall * riskB
@@ -1056,8 +1088,8 @@ if showTrustDash and barstate.islast
     ote1hCol  = inPrem60 ? cSell : cBuy
     kzTxt     = (inKZ or inMacro) ? "ACTIVE" : "off"
     kzCol     = (inKZ or inMacro) ? color.new(color.lime, 0) : color.gray
-    adxTxt    = str.tostring(math.round(adxVal)) + (adxVal >= minADXTrade ? " ✓" : " ✗")
-    adxCol    = adxVal >= minADXTrade ? color.new(color.lime, 0) : color.new(color.red, 0)
+    adxTxt    = minADXTrade <= 0 ? "off" : (str.tostring(math.round(adxVal)) + (adxVal >= minADXTrade ? " ✓" : " ✗"))
+    adxCol    = minADXTrade <= 0 ? color.gray : (adxVal >= minADXTrade ? color.new(color.lime, 0) : color.new(color.red, 0))
     sessTxt   = sessionOKTrade ? "OK" : "FLUSH"
     sessCol   = sessionOKTrade ? color.new(color.lime, 0) : color.new(color.red, 0)
     modeLabel = entryMode == "Ultra FVG reclaim" ? "ULTRA" : (entryMode == "Wait pullback" ? "PULLBACK" : "MSS CLOSE")
