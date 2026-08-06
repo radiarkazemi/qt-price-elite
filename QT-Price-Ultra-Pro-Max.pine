@@ -1,6 +1,8 @@
 //@version=6
 // ═══════════════════════════════════════════════════════════════════
-//  QT Price — Ultra Pro Max (v1.2)
+//  QT Price — Ultra Pro Max (v1.2.1)
+//
+//  v1.2.1: Fix CE10123 — no nz() on series bool; use == true/false.
 //
 //  v1.2: Orca HTF Fractals integrated as OPTIONAL MTF layer:
 //    • Premium/Discount source: Lookback (Trust study) | Fractal 50% |
@@ -263,16 +265,25 @@ f_fractal_state() =>
 [inPrem15F, fracH15, fracL15, fracBias15, fracMid15] = request.security(syminfo.tickerid, "15", f_fractal_state(), gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_off)
 [inPrem60F, fracH60, fracL60, fracBias60, fracMid60] = request.security(syminfo.tickerid, "60", f_fractal_state(), gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_off)
 
-// Effective premium flags used by Trust gate + dashboard
-bool inPrem15 = oteSource == "Lookback (Trust study)" ? inPrem15L : oteSource == "Fractal 50%" ? nz(inPrem15F, false) : (inPrem15L and nz(inPrem15F, false))
-bool inPrem60 = oteSource == "Lookback (Trust study)" ? inPrem60L : oteSource == "Fractal 50%" ? nz(inPrem60F, false) : (inPrem60L and nz(inPrem60F, false))
+// Pine nz() does not accept series bool — use == true/false (na compares false)
+bool prem15F = inPrem15F == true
+bool prem60F = inPrem60F == true
+bool disc15F = inPrem15F == false
+bool disc60F = inPrem60F == false
+
+bool inPrem15 = oteSource == "Lookback (Trust study)" ? inPrem15L : oteSource == "Fractal 50%" ? prem15F : (inPrem15L and prem15F)
+bool inPrem60 = oteSource == "Lookback (Trust study)" ? inPrem60L : oteSource == "Fractal 50%" ? prem60F : (inPrem60L and prem60F)
+bool inDisc15 = oteSource == "Lookback (Trust study)" ? not inPrem15L : oteSource == "Fractal 50%" ? disc15F : (not inPrem15L and disc15F)
+bool inDisc60 = oteSource == "Lookback (Trust study)" ? not inPrem60L : oteSource == "Fractal 50%" ? disc60F : (not inPrem60L and disc60F)
 
 mtfOteSellOK = (not requireMtfOte) or (inPrem15 and inPrem60)
-mtfOteBuyOK  = (not requireMtfOte) or ((not inPrem15) and (not inPrem60))
+mtfOteBuyOK  = (not requireMtfOte) or (inDisc15 and inDisc60)
 
-// Fractal bias soft gate (default OFF)
-fracBiasSellOK = (not requireFracBias) or (nz(fracBias15, 0) < 0 and nz(fracBias60, 0) < 0)
-fracBiasBuyOK  = (not requireFracBias) or (nz(fracBias15, 0) > 0 and nz(fracBias60, 0) > 0)
+// Fractal bias soft gate (default OFF) — avoid nz on possibly-na series from security
+int bias15 = na(fracBias15) ? 0 : fracBias15
+int bias60 = na(fracBias60) ? 0 : fracBias60
+fracBiasSellOK = (not requireFracBias) or (bias15 < 0 and bias60 < 0)
+fracBiasBuyOK  = (not requireFracBias) or (bias15 > 0 and bias60 > 0)
 
 // Optional fractal 50% overlays (short segment, no extend)
 var line  fracLn15 = na
@@ -1201,7 +1212,7 @@ if showTrustDash and barstate.islast
     ote15Col  = inPrem15 ? cSell : cBuy
     ote1hTxt  = inPrem60 ? "PREMIUM" : "DISCOUNT"
     ote1hCol  = inPrem60 ? cSell : cBuy
-    fracBiasTxt = nz(fracBias15, 0) > 0 and nz(fracBias60, 0) > 0 ? "UP" : nz(fracBias15, 0) < 0 and nz(fracBias60, 0) < 0 ? "DOWN" : "mixed"
+    fracBiasTxt = bias15 > 0 and bias60 > 0 ? "UP" : bias15 < 0 and bias60 < 0 ? "DOWN" : "mixed"
     fracBiasCol = fracBiasTxt == "UP" ? cBuy : fracBiasTxt == "DOWN" ? cSell : color.gray
     kzTxt     = (inKZ or inMacro) ? "ACTIVE" : "off"
     kzCol     = (inKZ or inMacro) ? color.new(color.lime, 0) : color.gray
