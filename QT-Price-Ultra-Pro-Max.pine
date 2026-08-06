@@ -1,6 +1,8 @@
 //@version=6
 // ═══════════════════════════════════════════════════════════════════
-//  QT Price — Ultra Pro Max (v1.3)
+//  QT Price — Ultra Pro Max (v1.3.1)
+
+//  v1.3.1: CE10156 — killzone `or` chains on single lines.
 //
 //  v1.3: Instrument profiles — Gold (XAU) vs Nasdaq (NDX/NQ):
 //    • Nasdaq killzones = NY AM 09:30–11:00 + Power Hour 14:00–16:00
@@ -315,22 +317,13 @@ else if barstate.islast and not showFracMids
 //  SESSION / KILLZONE FLAGS
 // ═══════════════════════════════════════════════════════════════════
 
-// Profile killzones
-inKZ_gold = not na(time(timeframe.period, "1800-0000:1234567", tz)) or
-            not na(time(timeframe.period, "0100-0500:23456",   tz)) or
-            not na(time(timeframe.period, "0700-1300:23456",   tz)) or
-            not na(time(timeframe.period, "1300-1600:23456",   tz))
-inMacro_gold = not na(time(timeframe.period, "0230-0300:23456", tz)) or
-               not na(time(timeframe.period, "0400-0430:23456", tz)) or
-               not na(time(timeframe.period, "0850-0910:23456", tz)) or
-               not na(time(timeframe.period, "0950-1010:23456", tz))
+// Profile killzones (single-line — Pine CE10156 rejects trailing `or`)
+inKZ_gold = not na(time(timeframe.period, "1800-0000:1234567", tz)) or not na(time(timeframe.period, "0100-0500:23456", tz)) or not na(time(timeframe.period, "0700-1300:23456", tz)) or not na(time(timeframe.period, "1300-1600:23456", tz))
+inMacro_gold = not na(time(timeframe.period, "0230-0300:23456", tz)) or not na(time(timeframe.period, "0400-0430:23456", tz)) or not na(time(timeframe.period, "0850-0910:23456", tz)) or not na(time(timeframe.period, "0950-1010:23456", tz))
 
 // Nasdaq: cash open drive + power hour (+ premarket). Weekdays.
-inKZ_nq = not na(time(timeframe.period, "0830-0930:23456", tz)) or
-          not na(time(timeframe.period, "0930-1100:23456", tz)) or
-          not na(time(timeframe.period, "1400-1600:23456", tz))
-inMacro_nq = not na(time(timeframe.period, "0930-1000:23456", tz)) or
-             not na(time(timeframe.period, "1530-1600:23456", tz))
+inKZ_nq = not na(time(timeframe.period, "0830-0930:23456", tz)) or not na(time(timeframe.period, "0930-1100:23456", tz)) or not na(time(timeframe.period, "1400-1600:23456", tz))
+inMacro_nq = not na(time(timeframe.period, "0930-1000:23456", tz)) or not na(time(timeframe.period, "1530-1600:23456", tz))
 
 inKZ    = isNQ ? inKZ_nq    : inKZ_gold
 inMacro = isNQ ? inMacro_nq : inMacro_gold
