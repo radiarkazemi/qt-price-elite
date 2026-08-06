@@ -1,32 +1,26 @@
 //@version=6
 // ═══════════════════════════════════════════════════════════════════
-//  QT Price — Ultra Pro Max (v1.1.1)
+//  QT Price — Ultra Pro Max (v1.2)
 //
-//  v1.1.1: CE10088 — Ultra clear/arm helpers REMOVED (inlined). If you still
-//  see f_clearUltraShort/f_armBearFvg in your paste, you have an OLD copy.
+//  v1.2: Orca HTF Fractals integrated as OPTIONAL MTF layer:
+//    • Premium/Discount source: Lookback (Trust study) | Fractal 50% |
+//      Both must agree. Default stays Lookback (validated).
+//    • Optional fractal bias gate (default OFF — HTF structure gates
+//      hurt expectancy −0.43R in study; paper-test only).
+//    • Optional 15m + 1H fractal 50% midline overlays.
 //
-//  v1.1 (research-aligned):
-//    • Defaults = Trust CORE gate only (15m+1H OTE + score≥65 + KZ +
-//      no London flush). Sweep/ADX/excess/disp refinements OFF by
-//      default — the FULL stack collapsed to n=2 / train −1.01R.
-//    • Ultra entry matches the Python backtest rule:
-//        after qual MSS → hunt FORWARD ≤ fvgWindow bars for a
-//        3-candle displacement FVG → wait ≤ ultraWaitBars from the
-//        FVG bar → enter on tap + close beyond the far gap boundary.
-//      Optional bodyFrac filter defaults OFF (0.0).
-//    • MSS-close SL bug fixed (sweep extreme captured before clear).
+//  v1.1.1: CE10088 — Ultra clear/arm helpers REMOVED (inlined).
+//  v1.1: research-aligned FVG entry + CORE gate defaults + MSS SL fix.
 //
 //  ARCHITECTURE:
 //    1. Signal Engine     — ERL sweep → 1m MSS
 //    2. Confidence Engine — ICT composite score 0–100
-//    3. Trust Filter      — CORE by default (OTE + score + KZ + flush)
+//    3. Trust Filter      — CORE + optional Fractal MTF
 //    4. Continuation Engine — quality-gated swing continuation
 //    5. Ultra Entry Engine — displacement FVG reclaim (tested rule)
 //
 //  Evidence: research/ULTRA_PRO_RESULTS.md, research/ULTRA_WHY.md.
-//  Honest caveat: gated Ultra vs Trust is n≈3 on ~1 week GC=F —
-//  FVG beat wait-to-level, not a proven 10× edge. Paper ≥30 ULTRA
-//  entries on your broker before real size.
+//  Fractal layer is UNVALIDATED — paper ≥30 ULTRA before real size.
 // ═══════════════════════════════════════════════════════════════════
 indicator("QT Price — Ultra Pro Max", "QT-Ultra", overlay = true, max_lines_count = 500, max_labels_count = 500, max_boxes_count = 200)
 
@@ -78,6 +72,21 @@ showExpired      = input.bool(true, "Show EXPIRED labels", group = grpTrust)
 showRejected     = input.bool(true, "Show REJECTED labels", group = grpTrust)
 cExpired         = input.color(color.gray,   "Expired label color",  group = grpTrust)
 cRejected        = input.color(color.orange, "Rejected label color", group = grpTrust)
+
+// ── Fractal MTF (from Orca HTF Fractals) ───────────────────────────
+grpFrac = "Fractal MTF (Orca)"
+oteSource = input.string("Lookback (Trust study)", "Premium/Discount source",
+    options = ["Lookback (Trust study)", "Fractal 50%", "Both must agree"], group = grpFrac,
+    tooltip = "Lookback = validated Trust study mid of HTF high/low range. Fractal 50% = midpoint of last fractal swing H/L (Orca). Both = stricter, UNVALIDATED.")
+fracPeriods     = input.int(3, "Fractal periods", minval = 2, group = grpFrac, tooltip = "Same as TradingView Fractals → Periods.")
+fracMinSwingAtr = input.float(0.0, "Fractal min swing (× ATR)", minval = 0.0, step = 0.1, group = grpFrac)
+requireFracBias = input.bool(false, "Require fractal bias aligned (UNVALIDATED — keep OFF)", group = grpFrac,
+    tooltip = "Sell only if 15m AND 1H fractal bias are downtrend; buy if both uptrend. Similar idea to HTF BOS which HURT (−0.43R). Paper-test only.")
+showFracMids = input.bool(true, "Draw 15m + 1H fractal 50% lines", group = grpFrac)
+colFrac15    = input.color(#00BCD4, "15m 50% color", group = grpFrac)
+colFrac1h    = input.color(#FF9800, "1H 50% color", group = grpFrac)
+fracMidAhead = input.int(6, "50% bars ahead", minval = 1, maxval = 20, group = grpFrac)
+fracMidWidth = input.int(2, "50% line width", minval = 1, maxval = 4, group = grpFrac)
 
 // ── Ultra Entry Engine ────────────────────────────────────────────
 grpUltra = "Ultra Entry Engine"
@@ -205,7 +214,7 @@ mtfTrend4      = request.security(syminfo.tickerid, mtfTF4, f_htfTrend(), lookah
 
 // ═══════════════════════════════════════════════════════════════════
 //  TRUST FILTERS — 15m + 1H premium/discount (OTE)
-//  Strongest real-money gate in the 7760-bar MTF study.
+//  Lookback mid = validated Trust study. Fractal 50% = Orca swing mid.
 // ═══════════════════════════════════════════════════════════════════
 
 f_htf_ote_pos() =>
@@ -216,11 +225,80 @@ f_htf_ote_pos() =>
     float pos   = rh == rl ? 0.5 : (close - rl) / (rh - rl)
     [pos, inPrem]
 
-[otePos15, inPrem15] = request.security(syminfo.tickerid, "15", f_htf_ote_pos(), gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_off)
-[otePos60, inPrem60] = request.security(syminfo.tickerid, "60", f_htf_ote_pos(), gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_off)
+// Williams fractal pack — vars live INSIDE the function (Pine-legal).
+// Returns: inPrem vs last swing mid, lastH, lastL, bias (1 up / -1 down / 0).
+f_fractal_state() =>
+    float ph = ta.pivothigh(high, fracPeriods, fracPeriods)
+    float pl = ta.pivotlow(low, fracPeriods, fracPeriods)
+    float atrF = ta.atr(14)
+    float minDist = fracMinSwingAtr * atrF
+    var float prevH = na
+    var float prevL = na
+    var int   bias  = 0
+    var float lastH = na
+    var float lastL = na
+    if not na(ph)
+        bool farEnough = fracMinSwingAtr == 0 or na(prevL) or math.abs(ph - prevL) >= minDist
+        bool notDup = na(prevH) or math.abs(ph - prevH) >= syminfo.mintick
+        if farEnough and notDup
+            if not na(prevH)
+                bias := ph > prevH ? 1 : ph < prevH ? -1 : bias
+            lastH := ph
+            prevH := ph
+    if not na(pl)
+        bool farEnoughL = fracMinSwingAtr == 0 or na(prevH) or math.abs(pl - prevH) >= minDist
+        bool notDupL = na(prevL) or math.abs(pl - prevL) >= syminfo.mintick
+        if farEnoughL and notDupL
+            if not na(prevL)
+                bias := pl > prevL ? 1 : pl < prevL ? -1 : bias
+            lastL := pl
+            prevL := pl
+    float mid = na(lastH) or na(lastL) ? na : (lastH + lastL) / 2.0
+    bool inPrem = not na(mid) and close > mid
+    [inPrem, lastH, lastL, bias, mid]
+
+[otePos15, inPrem15L] = request.security(syminfo.tickerid, "15", f_htf_ote_pos(), gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_off)
+[otePos60, inPrem60L] = request.security(syminfo.tickerid, "60", f_htf_ote_pos(), gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_off)
+
+[inPrem15F, fracH15, fracL15, fracBias15, fracMid15] = request.security(syminfo.tickerid, "15", f_fractal_state(), gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_off)
+[inPrem60F, fracH60, fracL60, fracBias60, fracMid60] = request.security(syminfo.tickerid, "60", f_fractal_state(), gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_off)
+
+// Effective premium flags used by Trust gate + dashboard
+bool inPrem15 = oteSource == "Lookback (Trust study)" ? inPrem15L : oteSource == "Fractal 50%" ? nz(inPrem15F, false) : (inPrem15L and nz(inPrem15F, false))
+bool inPrem60 = oteSource == "Lookback (Trust study)" ? inPrem60L : oteSource == "Fractal 50%" ? nz(inPrem60F, false) : (inPrem60L and nz(inPrem60F, false))
 
 mtfOteSellOK = (not requireMtfOte) or (inPrem15 and inPrem60)
 mtfOteBuyOK  = (not requireMtfOte) or ((not inPrem15) and (not inPrem60))
+
+// Fractal bias soft gate (default OFF)
+fracBiasSellOK = (not requireFracBias) or (nz(fracBias15, 0) < 0 and nz(fracBias60, 0) < 0)
+fracBiasBuyOK  = (not requireFracBias) or (nz(fracBias15, 0) > 0 and nz(fracBias60, 0) > 0)
+
+// Optional fractal 50% overlays (short segment, no extend)
+var line  fracLn15 = na
+var line  fracLn1h = na
+var label fracLb15 = na
+var label fracLb1h = na
+if barstate.islast and showFracMids
+    if not na(fracMid15)
+        line.delete(fracLn15)
+        label.delete(fracLb15)
+        fracLn15 := line.new(bar_index, fracMid15, bar_index + fracMidAhead, fracMid15, xloc = xloc.bar_index, extend = extend.none, color = colFrac15, width = fracMidWidth, style = line.style_dotted)
+        fracLb15 := label.new(bar_index + fracMidAhead, fracMid15, "15m 50%", xloc = xloc.bar_index, style = label.style_label_left, size = size.tiny, textcolor = colFrac15, color = color.new(color.black, 100))
+    if not na(fracMid60)
+        line.delete(fracLn1h)
+        label.delete(fracLb1h)
+        fracLn1h := line.new(bar_index, fracMid60, bar_index + fracMidAhead, fracMid60, xloc = xloc.bar_index, extend = extend.none, color = colFrac1h, width = fracMidWidth, style = line.style_dotted)
+        fracLb1h := label.new(bar_index + fracMidAhead, fracMid60, "1H 50%", xloc = xloc.bar_index, style = label.style_label_left, size = size.tiny, textcolor = colFrac1h, color = color.new(color.black, 100))
+else if barstate.islast and not showFracMids
+    line.delete(fracLn15)
+    line.delete(fracLn1h)
+    label.delete(fracLb15)
+    label.delete(fracLb1h)
+    fracLn15 := na
+    fracLn1h := na
+    fracLb15 := na
+    fracLb1h := na
 
 // ═══════════════════════════════════════════════════════════════════
 //  SESSION / KILLZONE FLAGS
@@ -620,7 +698,7 @@ qualSell = rawSell and (not useActionFilter or (
     excessSell / atr14 <= maxChaseATR and
     sweepScoreSellNow >= minSweepScore and
     adxVal >= minADXTrade and
-    mtfOteSellOK and kzOKTrade and sessionOKTrade and
+    mtfOteSellOK and kzOKTrade and sessionOKTrade and fracBiasSellOK and
     (not requireHTF or scoreHTFSell >= 1.0)))
 
 qualBuy = rawBuy and (not useActionFilter or (
@@ -630,7 +708,7 @@ qualBuy = rawBuy and (not useActionFilter or (
     excessBuy / atr14 <= maxChaseATR and
     sweepScoreBuyNow >= minSweepScore and
     adxVal >= minADXTrade and
-    mtfOteBuyOK and kzOKTrade and sessionOKTrade and
+    mtfOteBuyOK and kzOKTrade and sessionOKTrade and fracBiasBuyOK and
     (not requireHTF or scoreHTFBuy >= 1.0)))
 
 // Asia raid flag — bonus/size-up marker on the entry label, not a filter
@@ -1116,12 +1194,15 @@ totalSellSignals = array.get(gradeCounts, 6) + array.get(gradeCounts, 7) + array
 
 if showTrustDash and barstate.islast
     if na(trustDash)
-        trustDash := table.new(position.bottom_left, 2, 9, bgcolor = color.new(color.black, 20), border_width = 1, border_color = color.new(color.gray, 50))
+        trustDash := table.new(position.bottom_left, 2, 11, bgcolor = color.new(color.black, 20), border_width = 1, border_color = color.new(color.gray, 50))
 
+    oteSrcShort = oteSource == "Lookback (Trust study)" ? "Lookback" : oteSource == "Fractal 50%" ? "Frac50" : "Both"
     ote15Txt  = inPrem15 ? "PREMIUM" : "DISCOUNT"
     ote15Col  = inPrem15 ? cSell : cBuy
     ote1hTxt  = inPrem60 ? "PREMIUM" : "DISCOUNT"
     ote1hCol  = inPrem60 ? cSell : cBuy
+    fracBiasTxt = nz(fracBias15, 0) > 0 and nz(fracBias60, 0) > 0 ? "UP" : nz(fracBias15, 0) < 0 and nz(fracBias60, 0) < 0 ? "DOWN" : "mixed"
+    fracBiasCol = fracBiasTxt == "UP" ? cBuy : fracBiasTxt == "DOWN" ? cSell : color.gray
     kzTxt     = (inKZ or inMacro) ? "ACTIVE" : "off"
     kzCol     = (inKZ or inMacro) ? color.new(color.lime, 0) : color.gray
     adxTxt    = minADXTrade <= 0 ? "off" : (str.tostring(math.round(adxVal)) + (adxVal >= minADXTrade ? " ✓" : " ✗"))
@@ -1133,22 +1214,26 @@ if showTrustDash and barstate.islast
 
     table.cell(trustDash, 0, 0, "Filter",  text_color = color.new(color.gray, 20), bgcolor = color.new(color.black, 50), text_size = size.tiny)
     table.cell(trustDash, 1, 0, "Status",  text_color = color.new(color.gray, 20), bgcolor = color.new(color.black, 50), text_size = size.tiny)
-    table.cell(trustDash, 0, 1, "OTE 15m", text_color = color.white, text_size = size.tiny)
-    table.cell(trustDash, 1, 1, ote15Txt,  text_color = ote15Col,    text_size = size.tiny)
-    table.cell(trustDash, 0, 2, "OTE 1H",  text_color = color.white, text_size = size.tiny)
-    table.cell(trustDash, 1, 2, ote1hTxt,  text_color = ote1hCol,    text_size = size.tiny)
-    table.cell(trustDash, 0, 3, "KZ",      text_color = color.white, text_size = size.tiny)
-    table.cell(trustDash, 1, 3, kzTxt,     text_color = kzCol,       text_size = size.tiny)
-    table.cell(trustDash, 0, 4, "ADX",     text_color = color.white, text_size = size.tiny)
-    table.cell(trustDash, 1, 4, adxTxt,    text_color = adxCol,      text_size = size.tiny)
-    table.cell(trustDash, 0, 5, "Session", text_color = color.white, text_size = size.tiny)
-    table.cell(trustDash, 1, 5, sessTxt,   text_color = sessCol,     text_size = size.tiny)
-    table.cell(trustDash, 0, 6, "Mode",    text_color = color.white, text_size = size.tiny)
-    table.cell(trustDash, 1, 6, modeLabel, text_color = modeCol,     text_size = size.tiny)
-    table.cell(trustDash, 0, 7, "Signals", text_color = color.white, text_size = size.tiny)
-    table.cell(trustDash, 1, 7, "B:" + str.tostring(totalBuySignals) + " S:" + str.tostring(totalSellSignals), text_color = color.white, text_size = size.tiny)
-    table.cell(trustDash, 0, 8, "Ultra",   text_color = cUltra, text_size = size.tiny)
-    table.cell(trustDash, 1, 8, "B:" + str.tostring(ultraBuyCount) + " S:" + str.tostring(ultraSellCount), text_color = cUltra, text_size = size.tiny)
+    table.cell(trustDash, 0, 1, "OTE src", text_color = color.white, text_size = size.tiny)
+    table.cell(trustDash, 1, 1, oteSrcShort, text_color = color.aqua, text_size = size.tiny)
+    table.cell(trustDash, 0, 2, "OTE 15m", text_color = color.white, text_size = size.tiny)
+    table.cell(trustDash, 1, 2, ote15Txt,  text_color = ote15Col,    text_size = size.tiny)
+    table.cell(trustDash, 0, 3, "OTE 1H",  text_color = color.white, text_size = size.tiny)
+    table.cell(trustDash, 1, 3, ote1hTxt,  text_color = ote1hCol,    text_size = size.tiny)
+    table.cell(trustDash, 0, 4, "Frac bias", text_color = color.white, text_size = size.tiny)
+    table.cell(trustDash, 1, 4, fracBiasTxt, text_color = fracBiasCol, text_size = size.tiny)
+    table.cell(trustDash, 0, 5, "KZ",      text_color = color.white, text_size = size.tiny)
+    table.cell(trustDash, 1, 5, kzTxt,     text_color = kzCol,       text_size = size.tiny)
+    table.cell(trustDash, 0, 6, "ADX",     text_color = color.white, text_size = size.tiny)
+    table.cell(trustDash, 1, 6, adxTxt,    text_color = adxCol,      text_size = size.tiny)
+    table.cell(trustDash, 0, 7, "Session", text_color = color.white, text_size = size.tiny)
+    table.cell(trustDash, 1, 7, sessTxt,   text_color = sessCol,     text_size = size.tiny)
+    table.cell(trustDash, 0, 8, "Mode",    text_color = color.white, text_size = size.tiny)
+    table.cell(trustDash, 1, 8, modeLabel, text_color = modeCol,     text_size = size.tiny)
+    table.cell(trustDash, 0, 9, "Signals", text_color = color.white, text_size = size.tiny)
+    table.cell(trustDash, 1, 9, "B:" + str.tostring(totalBuySignals) + " S:" + str.tostring(totalSellSignals), text_color = color.white, text_size = size.tiny)
+    table.cell(trustDash, 0, 10, "Ultra",   text_color = cUltra, text_size = size.tiny)
+    table.cell(trustDash, 1, 10, "B:" + str.tostring(ultraBuyCount) + " S:" + str.tostring(ultraSellCount), text_color = cUltra, text_size = size.tiny)
 
 // ═══════════════════════════════════════════════════════════════════
 //  ALERTS
