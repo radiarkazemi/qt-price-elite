@@ -1,25 +1,16 @@
-# QT Price — Ultra Pro Max (v1.2)
+# QT Price — Ultra Pro Max (v1.3)
 
 ## Paste this
-**`QT-Price-Ultra-Pro-Max.txt`**
+Use the commit SHA raw URL from the PR (CDN-safe). Header must say **`v1.3`**. Dashboard **Profile = NDX/NQ**.
 
-Raw (commit-safe): use the latest file on branch `cursor/qt-price-v16-pullback-8f4e`.
+## Nasdaq (NDAQ100) vs Gold
+| | Gold (XAU) | Nasdaq (NDX/NQ) |
+|--|------------|-----------------|
+| Killzones | Asia / London / NY ICT | Premarket 08:30–09:30, AM 09:30–11:00, Power Hour 14:00–16:00 |
+| Bad session | 03:00–08:00 London flush | Outside RTH **09:30–16:00 ET** |
+| Range overlay | Asia H/L | Overnight **ON H / ON L** (18:00–09:29) |
+| CONT / REJECTED | optional | **OFF by default** |
 
-## What’s new in v1.2 (Orca fractals)
-| Piece | Use for signals? | Default |
-|-------|------------------|---------|
-| **Fractal 50% mid (15m+1H)** | Yes — alternate premium/discount source | Off (Lookback stays default) |
-| **Fractal bias HH/HL vs LH/LL** | Maybe — optional gate only | **OFF** (HTF structure hurt −0.43R) |
-| Circle markers / all TF mids | Visual only | 15m+1H lines optional |
+**Core → Instrument profile → `Nasdaq (NDX/NQ)`** (v1.3 default).
 
-**Inputs → Fractal MTF (Orca)**
-- Premium/Discount source: `Lookback (Trust study)` | `Fractal 50%` | `Both must agree`
-- Start with **Lookback** (validated). Paper-test **Fractal 50%** or **Both** next.
-- Keep **Require fractal bias** OFF unless intentionally testing.
-
-## Core (unchanged defaults)
-Trust CORE: 15m+1H OTE + score≥65 + KZ + no London flush  
-Entry: Ultra FVG reclaim (research-aligned)
-
-## Disclaimer
-Fractal layer is **unvalidated**. Paper ≥30 `ULTRA` labels before real size.
+NQ sessions are adapted from gold research — **not re-backtested**. Paper ≥30 `ULTRA` on your NDAQ100 feed. Prefer 1m–5m RTH only.

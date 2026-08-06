@@ -1,28 +1,20 @@
 //@version=6
 // ═══════════════════════════════════════════════════════════════════
-//  QT Price — Ultra Pro Max (v1.2.1)
+//  QT Price — Ultra Pro Max (v1.3)
 //
-//  v1.2.1: Fix CE10123 — no nz() on series bool; use == true/false.
+//  v1.3: Instrument profiles — Gold (XAU) vs Nasdaq (NDX/NQ):
+//    • Nasdaq killzones = NY AM 09:30–11:00 + Power Hour 14:00–16:00
+//      (+ 08:30–09:30 premarket). Macros = open + close drive.
+//    • Nasdaq bad-session = outside RTH 09:30–16:00 ET (not London flush).
+//    • Overnight Globex range 18:00–09:29 ET replaces Asia H/L for NQ
+//      (labels ON H / ON L, raid tag ★ON).
+//    • Gold profile keeps original ICT Asia/London/NY sessions.
+//    Research was on GC=F gold — NQ profile is session-adapted, not
+//    re-backtested. Paper ≥30 ULTRA on NDAQ100 before real size.
 //
-//  v1.2: Orca HTF Fractals integrated as OPTIONAL MTF layer:
-//    • Premium/Discount source: Lookback (Trust study) | Fractal 50% |
-//      Both must agree. Default stays Lookback (validated).
-//    • Optional fractal bias gate (default OFF — HTF structure gates
-//      hurt expectancy −0.43R in study; paper-test only).
-//    • Optional 15m + 1H fractal 50% midline overlays.
-//
-//  v1.1.1: CE10088 — Ultra clear/arm helpers REMOVED (inlined).
-//  v1.1: research-aligned FVG entry + CORE gate defaults + MSS SL fix.
-//
-//  ARCHITECTURE:
-//    1. Signal Engine     — ERL sweep → 1m MSS
-//    2. Confidence Engine — ICT composite score 0–100
-//    3. Trust Filter      — CORE + optional Fractal MTF
-//    4. Continuation Engine — quality-gated swing continuation
-//    5. Ultra Entry Engine — displacement FVG reclaim (tested rule)
-//
-//  Evidence: research/ULTRA_PRO_RESULTS.md, research/ULTRA_WHY.md.
-//  Fractal layer is UNVALIDATED — paper ≥30 ULTRA before real size.
+//  v1.2.1: Fix CE10123 — no nz() on series bool.
+//  v1.2: Orca fractal MTF optional layer.
+//  v1.1.x: research-aligned FVG entry + CORE gate + CE10088 inline.
 // ═══════════════════════════════════════════════════════════════════
 indicator("QT Price — Ultra Pro Max", "QT-Ultra", overlay = true, max_lines_count = 500, max_labels_count = 500, max_boxes_count = 200)
 
@@ -33,6 +25,10 @@ indicator("QT Price — Ultra Pro Max", "QT-Ultra", overlay = true, max_lines_co
 
 // ── Core ──────────────────────────────────────────────────────────
 grpCore = "Core"
+instrProfile = input.string("Nasdaq (NDX/NQ)", "Instrument profile",
+    options = ["Gold (XAU)", "Nasdaq (NDX/NQ)"], group = grpCore,
+    tooltip = "Nasdaq: US RTH killzones + overnight Globex range. Gold: ICT Asia/London/NY (research default). Switch when changing symbol.")
+isNQ = instrProfile == "Nasdaq (NDX/NQ)"
 pivLen   = input.int(5,  "Pivot length (bars each side)", minval = 2, maxval = 20,  group = grpCore)
 maxKeep  = input.int(20, "ERL rays to keep per side",    minval = 2, maxval = 100, group = grpCore)
 mssWait  = input.int(30, "Max bars from sweep to MSS",  minval = 3, maxval = 200, group = grpCore)
@@ -66,12 +62,13 @@ minSweepScore    = input.float(0.0, "Min sweep quality score (0–1)", minval = 
     tooltip = "CORE default 0 = off. Autopsy liked ≥0.50 as an opt-in — AND with other FULL gates starves trades.")
 minADXTrade      = input.float(0.0, "Min ADX for TRADE", minval = 0.0, maxval = 40.0, step = 1.0, group = grpTrust,
     tooltip = "CORE default 0 = off. Set 18 for chop floor (FULL-spec opt-in).")
-avoidLondonFlush = input.bool(true, "Avoid 03:00–08:00 NY (London flush window)", group = grpTrust,
-    tooltip = "Autopsy: 03–08 ET had 29–33% WR vs 60%+ NY morning. Part of CORE gate — keep ON.")
+avoidLondonFlush = input.bool(true, "Avoid bad session window", group = grpTrust,
+    tooltip = "Gold: avoid 03:00–08:00 NY (London flush). Nasdaq: require RTH 09:30–16:00 ET only. Part of CORE gate — keep ON.")
 requireHTF       = input.bool(false, "Require HTF BOS aligned (NOT recommended)", group = grpTrust,
     tooltip = "Study: HTF BOS-only gates HURT expectancy (−0.43R). Keep OFF. Use 15m+1H OTE instead.")
 showExpired      = input.bool(true, "Show EXPIRED labels", group = grpTrust)
-showRejected     = input.bool(true, "Show REJECTED labels", group = grpTrust)
+showRejected     = input.bool(false, "Show REJECTED labels", group = grpTrust,
+    tooltip = "OFF by default in v1.3 to reduce clutter (esp. Nasdaq). Turn ON to audit filter rejects.")
 cExpired         = input.color(color.gray,   "Expired label color",  group = grpTrust)
 cRejected        = input.color(color.orange, "Rejected label color", group = grpTrust)
 
@@ -109,17 +106,20 @@ pbLevelATR       = input.float(0.50, "  [Pullback mode] Reach within (x ATR) of 
 pbMinBodyFrac    = input.float(0.55, "  [Pullback mode] Confirm min body fraction", minval = 0.0, maxval = 1.0, step = 0.05, group = grpUltra)
 cEntry           = input.color(#F0B429, "  [Pullback mode] ENTRY label color", group = grpUltra)
 
-// ── Asia Range ────────────────────────────────────────────────────
-grpAsia = "Asia Range"
-useAsia     = input.bool(true, "Show Asia H/L overlay", group = grpAsia)
-asiaRaidATR = input.float(0.30, "Asia raid: swept ERL within (x ATR) of Asia H/L", minval = 0.05, maxval = 2.0, step = 0.05, group = grpAsia,
-    tooltip = "Bonus/size-up flag only — NOT a hard gate. Research found 0 qualifying Asia raids on the 7-day GC=F window at 0.3 ATR. Keeps the Asia-raid concept alive without starving the signal count.")
-cAsia       = input.color(#AA66CC, "Asia H/L color", group = grpAsia)
+// ── Overnight / Asia Range ────────────────────────────────────────
+grpAsia = "Overnight / Asia Range"
+useAsia     = input.bool(true, "Show range H/L overlay", group = grpAsia,
+    tooltip = "Gold: Asia 18:00–00:00 NY. Nasdaq: overnight Globex 18:00–09:29 NY (ON H / ON L).")
+asiaRaidATR = input.float(0.30, "Range raid: swept ERL within (x ATR) of range H/L", minval = 0.05, maxval = 2.0, step = 0.05, group = grpAsia,
+    tooltip = "Bonus/size-up flag only — NOT a hard gate. Gold = Asia raid. Nasdaq = overnight high/low raid into RTH.")
+cAsia       = input.color(#AA66CC, "Range H/L color", group = grpAsia)
 
 // ── Continuation Entries ──────────────────────────────────────────
 grpCont = "Continuation Entries"
-showContSell    = input.bool(true, "Show continuation SELL entries (downtrend legs)", group = grpCont)
-showContBuy     = input.bool(true, "Show continuation BUY entries (uptrend legs)",   group = grpCont)
+showContSell    = input.bool(false, "Show continuation SELL entries (downtrend legs)", group = grpCont,
+    tooltip = "OFF by default in v1.3 — CONT boxes clutter Nasdaq 5m. Turn ON if you want them.")
+showContBuy     = input.bool(false, "Show continuation BUY entries (uptrend legs)",   group = grpCont,
+    tooltip = "OFF by default in v1.3 — CONT boxes clutter Nasdaq 5m. Turn ON if you want them.")
 contMidline     = input.bool(true, "Draw 50% equilibrium line in each leg box",       group = grpCont)
 contMinLegAtr   = input.float(0.0, "Min leg size (x ATR) to draw — 0 disables filter", minval = 0.0, maxval = 5.0, step = 0.1, group = grpCont)
 contMinBarGap   = input.int(3, "Min bars between same-direction continuation entries", minval = 0, maxval = 50, group = grpCont)
@@ -315,29 +315,45 @@ else if barstate.islast and not showFracMids
 //  SESSION / KILLZONE FLAGS
 // ═══════════════════════════════════════════════════════════════════
 
-inKZ = not na(time(timeframe.period, "1800-0000:1234567", tz)) or
-       not na(time(timeframe.period, "0100-0500:23456",   tz)) or
-       not na(time(timeframe.period, "0700-1300:23456",   tz)) or
-       not na(time(timeframe.period, "1300-1600:23456",   tz))
-inMacro = not na(time(timeframe.period, "0230-0300:23456", tz)) or
-          not na(time(timeframe.period, "0400-0430:23456", tz)) or
-          not na(time(timeframe.period, "0850-0910:23456", tz)) or
-          not na(time(timeframe.period, "0950-1010:23456", tz))
-timeOK = not useTimeF or inKZ or inMacro
+// Profile killzones
+inKZ_gold = not na(time(timeframe.period, "1800-0000:1234567", tz)) or
+            not na(time(timeframe.period, "0100-0500:23456",   tz)) or
+            not na(time(timeframe.period, "0700-1300:23456",   tz)) or
+            not na(time(timeframe.period, "1300-1600:23456",   tz))
+inMacro_gold = not na(time(timeframe.period, "0230-0300:23456", tz)) or
+               not na(time(timeframe.period, "0400-0430:23456", tz)) or
+               not na(time(timeframe.period, "0850-0910:23456", tz)) or
+               not na(time(timeframe.period, "0950-1010:23456", tz))
 
-hourNY         = hour(time, tz)
-inLondonFlush  = hourNY >= 3 and hourNY < 8
-sessionOKTrade = (not avoidLondonFlush) or (not inLondonFlush)
+// Nasdaq: cash open drive + power hour (+ premarket). Weekdays.
+inKZ_nq = not na(time(timeframe.period, "0830-0930:23456", tz)) or
+          not na(time(timeframe.period, "0930-1100:23456", tz)) or
+          not na(time(timeframe.period, "1400-1600:23456", tz))
+inMacro_nq = not na(time(timeframe.period, "0930-1000:23456", tz)) or
+             not na(time(timeframe.period, "1530-1600:23456", tz))
+
+inKZ    = isNQ ? inKZ_nq    : inKZ_gold
+inMacro = isNQ ? inMacro_nq : inMacro_gold
+timeOK  = not useTimeF or inKZ or inMacro
+
+hourNY   = hour(time, tz)
+minuteNY = minute(time, tz)
+inLondonFlush = hourNY >= 3 and hourNY < 8
+inRTH = (hourNY > 9 and hourNY < 16) or (hourNY == 9 and minuteNY >= 30)
+// Gold: avoid London flush. Nasdaq: require RTH only when avoid is ON.
+sessionOKTrade = (not avoidLondonFlush) or (isNQ ? inRTH : not inLondonFlush)
 kzOKTrade      = (not requireKZTrade) or inKZ or inMacro
 
+rngHiLabel = isNQ ? "ON H" : "Asia H"
+rngLoLabel = isNQ ? "ON L" : "Asia L"
+raidTag    = isNQ ? " ★ON" : " ★Asia"
+
 // ═══════════════════════════════════════════════════════════════════
-//  ASIA RANGE TRACKING
-//  Tracks each 18:00–00:00 ET session's H/L.
-//  Asia raids are a size-up bonus flag, not a hard gate — research
-//  found 0 qualifying Asia raids on the 7-day GC=F window at 0.3 ATR.
+//  RANGE TRACKING — Gold Asia 18:00–00:00 | Nasdaq overnight 18:00–09:29
+//  Raids are a size-up bonus flag, not a hard gate.
 // ═══════════════════════════════════════════════════════════════════
 
-inAsia = not na(time(timeframe.period, "1800-0000:23456", tz))
+inAsia = isNQ ? not na(time(timeframe.period, "1800-0929:23456", tz)) : not na(time(timeframe.period, "1800-0000:23456", tz))
 
 var float asiaHi       = na
 var float asiaLo       = na
@@ -367,8 +383,8 @@ if asiaJustClosed
             extend = extend.right, color = color.new(cAsia, 20), style = line.style_dashed, width = 1)
         asiaLLine := line.new(bar_index, asiaLoLocked, bar_index + 1, asiaLoLocked,
             extend = extend.right, color = color.new(cAsia, 20), style = line.style_dashed, width = 1)
-        label.new(bar_index, asiaHiLocked, "Asia H", style = label.style_none, textcolor = color.new(cAsia, 0), size = size.tiny)
-        label.new(bar_index, asiaLoLocked, "Asia L", style = label.style_none, textcolor = color.new(cAsia, 0), size = size.tiny)
+        label.new(bar_index, asiaHiLocked, rngHiLabel, style = label.style_none, textcolor = color.new(cAsia, 0), size = size.tiny)
+        label.new(bar_index, asiaLoLocked, rngLoLabel, style = label.style_none, textcolor = color.new(cAsia, 0), size = size.tiny)
 
 // ═══════════════════════════════════════════════════════════════════
 //  ERL PIVOT TRACKING
@@ -808,7 +824,7 @@ if rawSell
             ultraScore     := nz(sellScore, 0)
             ultraGrade     := sellGrade
             ultraAsiaRaid  := asiaRaidSell
-            raidStr = asiaRaidSell ? " ★Asia" : ""
+            raidStr = asiaRaidSell ? raidTag : ""
             label.new(bar_index, high, "MSS−⚡ " + sellGrade + raidStr, style = label.style_label_down, color = color.new(cSell, 60), textcolor = color.white, size = size.tiny)
             // FVG may complete on the MSS bar itself (Python includes sig_bar)
             if high < low[2]
@@ -866,7 +882,7 @@ if rawBuy
             ultraScore     := nz(buyScore, 0)
             ultraGrade     := buyGrade
             ultraAsiaRaid  := asiaRaidBuy
-            raidStrB = asiaRaidBuy ? " ★Asia" : ""
+            raidStrB = asiaRaidBuy ? raidTag : ""
             label.new(bar_index, low, "MSS+⚡ " + buyGrade + raidStrB, style = label.style_label_up, color = color.new(cBuy, 60), textcolor = color.white, size = size.tiny)
             if low > high[2]
                 ultraHuntLong  := false
@@ -973,7 +989,7 @@ if ultraPendShort and not na(ultraFvgBar) and bar_index > ultraFvgBar
     else if confirmed
         ultraEntrySell := true
         ultraSellCount += 1
-        raidMark = ultraAsiaRaid ? " ★Asia" : ""
+        raidMark = ultraAsiaRaid ? raidTag : ""
         label.new(bar_index, high, "ULTRA SELL " + ultraGrade + " (" + str.tostring(ultraScore) + ")" + raidMark,
             style = label.style_label_down, color = color.new(cUltra, 0), textcolor = color.black, size = size.normal)
         if ultraScore >= alertMinScore
@@ -1005,7 +1021,7 @@ if ultraPendLong and not na(ultraFvgBar) and bar_index > ultraFvgBar
     else if confirmedB
         ultraEntryBuy := true
         ultraBuyCount += 1
-        raidMarkB = ultraAsiaRaid ? " ★Asia" : ""
+        raidMarkB = ultraAsiaRaid ? raidTag : ""
         label.new(bar_index, low, "ULTRA BUY " + ultraGrade + " (" + str.tostring(ultraScore) + ")" + raidMarkB,
             style = label.style_label_up, color = color.new(cUltra, 0), textcolor = color.black, size = size.normal)
         if ultraScore >= alertMinScore
@@ -1205,7 +1221,7 @@ totalSellSignals = array.get(gradeCounts, 6) + array.get(gradeCounts, 7) + array
 
 if showTrustDash and barstate.islast
     if na(trustDash)
-        trustDash := table.new(position.bottom_left, 2, 11, bgcolor = color.new(color.black, 20), border_width = 1, border_color = color.new(color.gray, 50))
+        trustDash := table.new(position.bottom_left, 2, 12, bgcolor = color.new(color.black, 20), border_width = 1, border_color = color.new(color.gray, 50))
 
     oteSrcShort = oteSource == "Lookback (Trust study)" ? "Lookback" : oteSource == "Fractal 50%" ? "Frac50" : "Both"
     ote15Txt  = inPrem15 ? "PREMIUM" : "DISCOUNT"
@@ -1218,33 +1234,37 @@ if showTrustDash and barstate.islast
     kzCol     = (inKZ or inMacro) ? color.new(color.lime, 0) : color.gray
     adxTxt    = minADXTrade <= 0 ? "off" : (str.tostring(math.round(adxVal)) + (adxVal >= minADXTrade ? " ✓" : " ✗"))
     adxCol    = minADXTrade <= 0 ? color.gray : (adxVal >= minADXTrade ? color.new(color.lime, 0) : color.new(color.red, 0))
-    sessTxt   = sessionOKTrade ? "OK" : "FLUSH"
+    sessTxt   = sessionOKTrade ? "OK" : (isNQ ? "OFF-RTH" : "FLUSH")
     sessCol   = sessionOKTrade ? color.new(color.lime, 0) : color.new(color.red, 0)
     modeLabel = entryMode == "Ultra FVG reclaim" ? "ULTRA" : (entryMode == "Wait pullback" ? "PULLBACK" : "MSS CLOSE")
     modeCol   = entryMode == "Ultra FVG reclaim" ? cUltra : (entryMode == "Wait pullback" ? cEntry : color.gray)
+    profTxt   = isNQ ? "NDX/NQ" : "XAU"
+    profCol   = isNQ ? color.orange : color.aqua
 
     table.cell(trustDash, 0, 0, "Filter",  text_color = color.new(color.gray, 20), bgcolor = color.new(color.black, 50), text_size = size.tiny)
     table.cell(trustDash, 1, 0, "Status",  text_color = color.new(color.gray, 20), bgcolor = color.new(color.black, 50), text_size = size.tiny)
-    table.cell(trustDash, 0, 1, "OTE src", text_color = color.white, text_size = size.tiny)
-    table.cell(trustDash, 1, 1, oteSrcShort, text_color = color.aqua, text_size = size.tiny)
-    table.cell(trustDash, 0, 2, "OTE 15m", text_color = color.white, text_size = size.tiny)
-    table.cell(trustDash, 1, 2, ote15Txt,  text_color = ote15Col,    text_size = size.tiny)
-    table.cell(trustDash, 0, 3, "OTE 1H",  text_color = color.white, text_size = size.tiny)
-    table.cell(trustDash, 1, 3, ote1hTxt,  text_color = ote1hCol,    text_size = size.tiny)
-    table.cell(trustDash, 0, 4, "Frac bias", text_color = color.white, text_size = size.tiny)
-    table.cell(trustDash, 1, 4, fracBiasTxt, text_color = fracBiasCol, text_size = size.tiny)
-    table.cell(trustDash, 0, 5, "KZ",      text_color = color.white, text_size = size.tiny)
-    table.cell(trustDash, 1, 5, kzTxt,     text_color = kzCol,       text_size = size.tiny)
-    table.cell(trustDash, 0, 6, "ADX",     text_color = color.white, text_size = size.tiny)
-    table.cell(trustDash, 1, 6, adxTxt,    text_color = adxCol,      text_size = size.tiny)
-    table.cell(trustDash, 0, 7, "Session", text_color = color.white, text_size = size.tiny)
-    table.cell(trustDash, 1, 7, sessTxt,   text_color = sessCol,     text_size = size.tiny)
-    table.cell(trustDash, 0, 8, "Mode",    text_color = color.white, text_size = size.tiny)
-    table.cell(trustDash, 1, 8, modeLabel, text_color = modeCol,     text_size = size.tiny)
-    table.cell(trustDash, 0, 9, "Signals", text_color = color.white, text_size = size.tiny)
-    table.cell(trustDash, 1, 9, "B:" + str.tostring(totalBuySignals) + " S:" + str.tostring(totalSellSignals), text_color = color.white, text_size = size.tiny)
-    table.cell(trustDash, 0, 10, "Ultra",   text_color = cUltra, text_size = size.tiny)
-    table.cell(trustDash, 1, 10, "B:" + str.tostring(ultraBuyCount) + " S:" + str.tostring(ultraSellCount), text_color = cUltra, text_size = size.tiny)
+    table.cell(trustDash, 0, 1, "Profile", text_color = color.white, text_size = size.tiny)
+    table.cell(trustDash, 1, 1, profTxt, text_color = profCol, text_size = size.tiny)
+    table.cell(trustDash, 0, 2, "OTE src", text_color = color.white, text_size = size.tiny)
+    table.cell(trustDash, 1, 2, oteSrcShort, text_color = color.aqua, text_size = size.tiny)
+    table.cell(trustDash, 0, 3, "OTE 15m", text_color = color.white, text_size = size.tiny)
+    table.cell(trustDash, 1, 3, ote15Txt,  text_color = ote15Col,    text_size = size.tiny)
+    table.cell(trustDash, 0, 4, "OTE 1H",  text_color = color.white, text_size = size.tiny)
+    table.cell(trustDash, 1, 4, ote1hTxt,  text_color = ote1hCol,    text_size = size.tiny)
+    table.cell(trustDash, 0, 5, "Frac bias", text_color = color.white, text_size = size.tiny)
+    table.cell(trustDash, 1, 5, fracBiasTxt, text_color = fracBiasCol, text_size = size.tiny)
+    table.cell(trustDash, 0, 6, "KZ",      text_color = color.white, text_size = size.tiny)
+    table.cell(trustDash, 1, 6, kzTxt,     text_color = kzCol,       text_size = size.tiny)
+    table.cell(trustDash, 0, 7, "ADX",     text_color = color.white, text_size = size.tiny)
+    table.cell(trustDash, 1, 7, adxTxt,    text_color = adxCol,      text_size = size.tiny)
+    table.cell(trustDash, 0, 8, "Session", text_color = color.white, text_size = size.tiny)
+    table.cell(trustDash, 1, 8, sessTxt,   text_color = sessCol,     text_size = size.tiny)
+    table.cell(trustDash, 0, 9, "Mode",    text_color = color.white, text_size = size.tiny)
+    table.cell(trustDash, 1, 9, modeLabel, text_color = modeCol,     text_size = size.tiny)
+    table.cell(trustDash, 0, 10, "Signals", text_color = color.white, text_size = size.tiny)
+    table.cell(trustDash, 1, 10, "B:" + str.tostring(totalBuySignals) + " S:" + str.tostring(totalSellSignals), text_color = color.white, text_size = size.tiny)
+    table.cell(trustDash, 0, 11, "Ultra",   text_color = cUltra, text_size = size.tiny)
+    table.cell(trustDash, 1, 11, "B:" + str.tostring(ultraBuyCount) + " S:" + str.tostring(ultraSellCount), text_color = cUltra, text_size = size.tiny)
 
 // ═══════════════════════════════════════════════════════════════════
 //  ALERTS
