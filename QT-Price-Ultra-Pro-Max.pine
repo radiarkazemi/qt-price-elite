@@ -1,6 +1,8 @@
 //@version=6
 // ═══════════════════════════════════════════════════════════════════
-//  QT Price — Ultra Pro Max (v1.4)
+//  QT Price — Ultra Pro Max (v1.4.1)
+
+//  v1.4.1: CE10188 — bgcolor in global scope for NFP tint.
 
 //  v1.4: NFP awareness (honest): timing/warn/block only — cannot predict
 //       NFP direction before 08:30 (data embargoed). Warn at T-5/T-1,
@@ -382,8 +384,8 @@ atrNews = ta.atr(14)
 atrSmaNews = ta.sma(atrNews, 50)
 newsCoiled = useNfpCalendar and inNfpWarn and not na(atrNews) and not na(atrSmaNews) and atrNews < nfpCoilAtrMult * atrSmaNews
 
-if nfpBgFlash and inNfpBlock
-    bgcolor(color.new(cNews, 92), title = "NFP block window")
+// bgcolor must be global scope (CE10188)
+bgcolor(nfpBgFlash and inNfpBlock ? color.new(cNews, 92) : na, title = "NFP block window")
 
 enteredNfpWarn = isNfpDay and minsToNfp <= nfpPreWarnMin and minsToNfp > 0 and (na(minsToNfp[1]) or minsToNfp[1] > nfpPreWarnMin)
 enteredNfpT1 = isNfpDay and minsToNfp <= 1 and minsToNfp > 0 and (na(minsToNfp[1]) or minsToNfp[1] > 1)
