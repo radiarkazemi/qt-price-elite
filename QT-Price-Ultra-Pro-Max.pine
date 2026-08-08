@@ -1,7 +1,11 @@
 //@version=6
 // ═══════════════════════════════════════════════════════════════════
-//  QT Price — Ultra Pro Max (v1.3.1)
+//  QT Price — Ultra Pro Max (v1.4)
 
+//  v1.4: NFP awareness (honest): timing/warn/block only — cannot predict
+//       NFP direction before 08:30 (data embargoed). Warn at T-5/T-1,
+//       mark print bar, optional Ultra entry block around the print.
+//
 //  v1.3.1: CE10156 — killzone `or` chains on single lines.
 //
 //  v1.3: Instrument profiles — Gold (XAU) vs Nasdaq (NDX/NQ):
@@ -27,7 +31,7 @@ indicator("QT Price — Ultra Pro Max", "QT-Ultra", overlay = true, max_lines_co
 
 // ── Core ──────────────────────────────────────────────────────────
 grpCore = "Core"
-instrProfile = input.string("Nasdaq (NDX/NQ)", "Instrument profile",
+instrProfile = input.string("Gold (XAU)", "Instrument profile",
     options = ["Gold (XAU)", "Nasdaq (NDX/NQ)"], group = grpCore,
     tooltip = "Nasdaq: US RTH killzones + overnight Globex range. Gold: ICT Asia/London/NY (research default). Switch when changing symbol.")
 isNQ = instrProfile == "Nasdaq (NDX/NQ)"
@@ -73,6 +77,21 @@ showRejected     = input.bool(false, "Show REJECTED labels", group = grpTrust,
     tooltip = "OFF by default in v1.3 to reduce clutter (esp. Nasdaq). Turn ON to audit filter rejects.")
 cExpired         = input.color(color.gray,   "Expired label color",  group = grpTrust)
 cRejected        = input.color(color.orange, "Rejected label color", group = grpTrust)
+
+// ── High-impact news (NFP) ─────────────────────────────────────────
+grpNews = "High-impact news (NFP)"
+useNfpCalendar = input.bool(true, "Enable NFP calendar (1st Friday 08:30 NY)", group = grpNews,
+    tooltip = "Detects Non-Farm Payrolls release window. Does NOT predict direction — only timing.")
+nfpPreWarnMin  = input.int(5, "Warn minutes before print", minval = 1, maxval = 30, group = grpNews)
+nfpBlockPreMin = input.int(2, "Block Ultra entries: minutes BEFORE print", minval = 0, maxval = 30, group = grpNews,
+    tooltip = "Recommended 1–2 so you are flat into the print.")
+nfpBlockPostMin = input.int(15, "Block Ultra entries: minutes AFTER print", minval = 0, maxval = 60, group = grpNews,
+    tooltip = "Avoid chasing the NFP spike / fake CONT into the move.")
+nfpShowMark    = input.bool(true, "Mark NFP print bar + pre-warn labels", group = grpNews)
+nfpBgFlash     = input.bool(true, "Background tint in NFP block window", group = grpNews)
+nfpCoilAtrMult = input.float(0.70, "Pre-news coil: ATR < this x ATR SMA", minval = 0.2, maxval = 1.5, step = 0.05, group = grpNews,
+    tooltip = "Context only — flags compression before the print. NOT a buy signal.")
+cNews          = input.color(#FFD54F, "NFP marker color", group = grpNews)
 
 // ── Fractal MTF (from Orca HTF Fractals) ───────────────────────────
 grpFrac = "Fractal MTF (Orca)"
@@ -340,6 +359,54 @@ kzOKTrade      = (not requireKZTrade) or inKZ or inMacro
 rngHiLabel = isNQ ? "ON H" : "Asia H"
 rngLoLabel = isNQ ? "ON L" : "Asia L"
 raidTag    = isNQ ? " ★ON" : " ★Asia"
+
+// ═══════════════════════════════════════════════════════════════════
+//  NFP CALENDAR — timing only (direction unknowable before the print)
+//  First Friday of the month, 08:30 America/New_York.
+// ═══════════════════════════════════════════════════════════════════
+
+f_is_first_friday(t) =>
+    dayofweek(t, tz) == dayofweek.friday and dayofmonth(t, tz) <= 7
+
+isNfpDay = useNfpCalendar and f_is_first_friday(time)
+minsNY = hourNY * 60 + minuteNY
+nfpPrintMins = 8 * 60 + 30
+minsToNfp = nfpPrintMins - minsNY
+tfMinsNews = math.max(1, int(timeframe.in_seconds() / 60))
+isNfpPrintBar = isNfpDay and minsNY <= nfpPrintMins and (minsNY + tfMinsNews) > nfpPrintMins
+inNfpWarn = isNfpDay and minsToNfp > 0 and minsToNfp <= nfpPreWarnMin
+inNfpBlock = isNfpDay and minsNY >= (nfpPrintMins - nfpBlockPreMin) and minsNY <= (nfpPrintMins + nfpBlockPostMin)
+newsOKTrade = (not useNfpCalendar) or (not inNfpBlock)
+
+atrNews = ta.atr(14)
+atrSmaNews = ta.sma(atrNews, 50)
+newsCoiled = useNfpCalendar and inNfpWarn and not na(atrNews) and not na(atrSmaNews) and atrNews < nfpCoilAtrMult * atrSmaNews
+
+if nfpBgFlash and inNfpBlock
+    bgcolor(color.new(cNews, 92), title = "NFP block window")
+
+enteredNfpWarn = isNfpDay and minsToNfp <= nfpPreWarnMin and minsToNfp > 0 and (na(minsToNfp[1]) or minsToNfp[1] > nfpPreWarnMin)
+enteredNfpT1 = isNfpDay and minsToNfp <= 1 and minsToNfp > 0 and (na(minsToNfp[1]) or minsToNfp[1] > 1)
+
+var bool nfpWarnedT5 = false
+var bool nfpWarnedT1 = false
+if not isNfpDay
+    nfpWarnedT5 := false
+    nfpWarnedT1 := false
+
+if isNfpDay and barstate.isconfirmed
+    if enteredNfpWarn and not nfpWarnedT5
+        nfpWarnedT5 := true
+        if nfpShowMark
+            label.new(bar_index, high, "NFP SOON\nDIR UNKNOWN", style = label.style_label_down, color = color.new(cNews, 0), textcolor = color.black, size = size.normal)
+        alert("QT-Ultra: NFP window — expect volatility, direction UNKNOWN. Flatten / no new Ultra.", alert.freq_once_per_bar_close)
+    if enteredNfpT1 and not nfpWarnedT1
+        nfpWarnedT1 := true
+        if nfpShowMark
+            label.new(bar_index, high, "NFP ~1m\nNO DIRECTION", style = label.style_label_down, color = color.new(cNews, 0), textcolor = color.black, size = size.large)
+        alert("QT-Ultra: NFP about 1 minute — DO NOT predict direction. Stand aside or be flat.", alert.freq_once_per_bar_close)
+    if isNfpPrintBar and nfpShowMark
+        label.new(bar_index, high, "NFP PRINT\n08:30", style = label.style_label_down, color = color.new(cNews, 10), textcolor = color.black, size = size.large)
 
 // ═══════════════════════════════════════════════════════════════════
 //  RANGE TRACKING — Gold Asia 18:00–00:00 | Nasdaq overnight 18:00–09:29
@@ -718,7 +785,7 @@ qualSell = rawSell and (not useActionFilter or (
     excessSell / atr14 <= maxChaseATR and
     sweepScoreSellNow >= minSweepScore and
     adxVal >= minADXTrade and
-    mtfOteSellOK and kzOKTrade and sessionOKTrade and fracBiasSellOK and
+    mtfOteSellOK and kzOKTrade and sessionOKTrade and fracBiasSellOK and newsOKTrade and
     (not requireHTF or scoreHTFSell >= 1.0)))
 
 qualBuy = rawBuy and (not useActionFilter or (
@@ -728,7 +795,7 @@ qualBuy = rawBuy and (not useActionFilter or (
     excessBuy / atr14 <= maxChaseATR and
     sweepScoreBuyNow >= minSweepScore and
     adxVal >= minADXTrade and
-    mtfOteBuyOK and kzOKTrade and sessionOKTrade and fracBiasBuyOK and
+    mtfOteBuyOK and kzOKTrade and sessionOKTrade and fracBiasBuyOK and newsOKTrade and
     (not requireHTF or scoreHTFBuy >= 1.0)))
 
 // Asia raid flag — bonus/size-up marker on the entry label, not a filter
@@ -1214,7 +1281,7 @@ totalSellSignals = array.get(gradeCounts, 6) + array.get(gradeCounts, 7) + array
 
 if showTrustDash and barstate.islast
     if na(trustDash)
-        trustDash := table.new(position.bottom_left, 2, 12, bgcolor = color.new(color.black, 20), border_width = 1, border_color = color.new(color.gray, 50))
+        trustDash := table.new(position.bottom_left, 2, 13, bgcolor = color.new(color.black, 20), border_width = 1, border_color = color.new(color.gray, 50))
 
     oteSrcShort = oteSource == "Lookback (Trust study)" ? "Lookback" : oteSource == "Fractal 50%" ? "Frac50" : "Both"
     ote15Txt  = inPrem15 ? "PREMIUM" : "DISCOUNT"
@@ -1258,6 +1325,10 @@ if showTrustDash and barstate.islast
     table.cell(trustDash, 1, 10, "B:" + str.tostring(totalBuySignals) + " S:" + str.tostring(totalSellSignals), text_color = color.white, text_size = size.tiny)
     table.cell(trustDash, 0, 11, "Ultra",   text_color = cUltra, text_size = size.tiny)
     table.cell(trustDash, 1, 11, "B:" + str.tostring(ultraBuyCount) + " S:" + str.tostring(ultraSellCount), text_color = cUltra, text_size = size.tiny)
+    newsTxt = not useNfpCalendar ? "off" : isNfpPrintBar ? "PRINT" : inNfpBlock ? "BLOCK" : inNfpWarn ? (newsCoiled ? "WARN+coil" : "WARN") : isNfpDay ? "NFP day" : "—"
+    newsCol = newsTxt == "PRINT" or newsTxt == "BLOCK" ? cSell : newsTxt == "WARN" or newsTxt == "WARN+coil" ? cNews : color.gray
+    table.cell(trustDash, 0, 12, "NFP", text_color = color.white, text_size = size.tiny)
+    table.cell(trustDash, 1, 12, newsTxt, text_color = newsCol, text_size = size.tiny)
 
 // ═══════════════════════════════════════════════════════════════════
 //  ALERTS
@@ -1265,6 +1336,8 @@ if showTrustDash and barstate.islast
 
 alertcondition(ultraEntrySell, "QT-Ultra: ULTRA SELL",            "FVG reclaim SELL — ICT-confirmed entry")
 alertcondition(ultraEntryBuy,  "QT-Ultra: ULTRA BUY",             "FVG reclaim BUY — ICT-confirmed entry")
+alertcondition(enteredNfpWarn, "QT-Ultra: NFP window (no direction)", "NFP approaching — volatility only, direction unknown")
+alertcondition(isNfpPrintBar, "QT-Ultra: NFP print bar", "NFP 08:30 print bar")
 alertcondition(pbEntrySell,    "QT-Ultra: ENTRY SELL (pullback)",  "Quality MSS− then pullback confirmed entry")
 alertcondition(pbEntryBuy,     "QT-Ultra: ENTRY BUY (pullback)",   "Quality MSS+ then pullback confirmed entry")
 alertcondition(rawSell and nz(sellScore, 0) >= alertMinScore, "QT-Ultra: SELL (scored)", "ERL high swept → bearish MSS, ICT score ≥ threshold")

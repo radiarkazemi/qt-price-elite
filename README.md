@@ -1,16 +1,20 @@
-# QT Price — Ultra Pro Max (v1.3)
+# QT Price — Ultra Pro Max (v1.4)
 
-## Paste this
-Use the commit SHA raw URL from the PR (CDN-safe). Header must say **`v1.3`**. Dashboard **Profile = NDX/NQ**.
+## Paste
+https://raw.githubusercontent.com/radiarkazemi/qt-price-elite/COMMIT/QT-Price-Ultra-Pro-Max.txt  
+Header must say **`v1.4`**.
 
-## Nasdaq (NDAQ100) vs Gold
-| | Gold (XAU) | Nasdaq (NDX/NQ) |
-|--|------------|-----------------|
-| Killzones | Asia / London / NY ICT | Premarket 08:30–09:30, AM 09:30–11:00, Power Hour 14:00–16:00 |
-| Bad session | 03:00–08:00 London flush | Outside RTH **09:30–16:00 ET** |
-| Range overlay | Asia H/L | Overnight **ON H / ON L** (18:00–09:29) |
-| CONT / REJECTED | optional | **OFF by default** |
+## NFP — honest answer
+You **cannot** know the NFP buy/sell direction 1 minute early. The number is embargoed until **08:30 NY**. Anyone claiming otherwise is guessing.
 
-**Core → Instrument profile → `Nasdaq (NDX/NQ)`** (v1.3 default).
+What v1.4 **does**:
+- Detects **1st Friday 08:30 NY**
+- Warns as the window opens + ~1m before (**DIR UNKNOWN**)
+- Marks the print bar
+- Optionally **blocks Ultra entries** 2m before → 15m after (default) so you don’t chase the spike / fake CONT into it
+- Flags pre-news **coil** (ATR compression) as context only — not a buy signal
 
-NQ sessions are adapted from gold research — **not re-backtested**. Paper ≥30 `ULTRA` on your NDAQ100 feed. Prefer 1m–5m RTH only.
+**How to trade NFP with this:** flatten into the warn → stand aside for the print → after the block window, trade only fresh **`ULTRA`** reclaim setups in the *post*-NFP structure.
+
+## Profiles
+**Core → Instrument profile:** `Gold (XAU)` (default) or `Nasdaq (NDX/NQ)`.
