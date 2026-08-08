@@ -1,7 +1,12 @@
 //@version=6
 // ═══════════════════════════════════════════════════════════════════
-//  QT Price — Ultra Pro Max (v1.4.1)
+//  QT Price — Ultra Pro Max (v1.4.2)
 
+//  v1.4.2: Restore clear BUY/SELL visibility (CONT + REJECTED back ON).
+//         NFP is additive warn/mark only by default — entry block OFF
+//         (set block minutes > 0 only if you want to stand aside).
+//         Strategy/gates unchanged from v1.4.1 besides display + NFP defaults.
+//
 //  v1.4.1: CE10188 — bgcolor in global scope for NFP tint.
 
 //  v1.4: NFP awareness (honest): timing/warn/block only — cannot predict
@@ -75,8 +80,8 @@ avoidLondonFlush = input.bool(true, "Avoid bad session window", group = grpTrust
 requireHTF       = input.bool(false, "Require HTF BOS aligned (NOT recommended)", group = grpTrust,
     tooltip = "Study: HTF BOS-only gates HURT expectancy (−0.43R). Keep OFF. Use 15m+1H OTE instead.")
 showExpired      = input.bool(true, "Show EXPIRED labels", group = grpTrust)
-showRejected     = input.bool(false, "Show REJECTED labels", group = grpTrust,
-    tooltip = "OFF by default in v1.3 to reduce clutter (esp. Nasdaq). Turn ON to audit filter rejects.")
+showRejected     = input.bool(true, "Show REJECTED labels", group = grpTrust,
+    tooltip = "ON — shows why setups failed the Trust gate (clear feedback).")
 cExpired         = input.color(color.gray,   "Expired label color",  group = grpTrust)
 cRejected        = input.color(color.orange, "Rejected label color", group = grpTrust)
 
@@ -85,12 +90,13 @@ grpNews = "High-impact news (NFP)"
 useNfpCalendar = input.bool(true, "Enable NFP calendar (1st Friday 08:30 NY)", group = grpNews,
     tooltip = "Detects Non-Farm Payrolls release window. Does NOT predict direction — only timing.")
 nfpPreWarnMin  = input.int(5, "Warn minutes before print", minval = 1, maxval = 30, group = grpNews)
-nfpBlockPreMin = input.int(2, "Block Ultra entries: minutes BEFORE print", minval = 0, maxval = 30, group = grpNews,
-    tooltip = "Recommended 1–2 so you are flat into the print.")
-nfpBlockPostMin = input.int(15, "Block Ultra entries: minutes AFTER print", minval = 0, maxval = 60, group = grpNews,
-    tooltip = "Avoid chasing the NFP spike / fake CONT into the move.")
+nfpBlockPreMin = input.int(0, "Block Ultra entries: minutes BEFORE print (0 = off)", minval = 0, maxval = 30, group = grpNews,
+    tooltip = "DEFAULT 0 = do not hide signals. Set 1–2 only if you want to force flat into the print.")
+nfpBlockPostMin = input.int(0, "Block Ultra entries: minutes AFTER print (0 = off)", minval = 0, maxval = 60, group = grpNews,
+    tooltip = "DEFAULT 0 = do not hide signals. Raise only if you want to avoid chasing the spike.")
 nfpShowMark    = input.bool(true, "Mark NFP print bar + pre-warn labels", group = grpNews)
-nfpBgFlash     = input.bool(true, "Background tint in NFP block window", group = grpNews)
+nfpBgFlash     = input.bool(false, "Background tint in NFP block window", group = grpNews,
+    tooltip = "OFF by default so chart stays clean. Turn ON when using a block window.")
 nfpCoilAtrMult = input.float(0.70, "Pre-news coil: ATR < this x ATR SMA", minval = 0.2, maxval = 1.5, step = 0.05, group = grpNews,
     tooltip = "Context only — flags compression before the print. NOT a buy signal.")
 cNews          = input.color(#FFD54F, "NFP marker color", group = grpNews)
@@ -139,10 +145,8 @@ cAsia       = input.color(#AA66CC, "Range H/L color", group = grpAsia)
 
 // ── Continuation Entries ──────────────────────────────────────────
 grpCont = "Continuation Entries"
-showContSell    = input.bool(false, "Show continuation SELL entries (downtrend legs)", group = grpCont,
-    tooltip = "OFF by default in v1.3 — CONT boxes clutter Nasdaq 5m. Turn ON if you want them.")
-showContBuy     = input.bool(false, "Show continuation BUY entries (uptrend legs)",   group = grpCont,
-    tooltip = "OFF by default in v1.3 — CONT boxes clutter Nasdaq 5m. Turn ON if you want them.")
+showContSell    = input.bool(true, "Show continuation SELL entries (downtrend legs)", group = grpCont)
+showContBuy     = input.bool(true, "Show continuation BUY entries (uptrend legs)",   group = grpCont)
 contMidline     = input.bool(true, "Draw 50% equilibrium line in each leg box",       group = grpCont)
 contMinLegAtr   = input.float(0.0, "Min leg size (x ATR) to draw — 0 disables filter", minval = 0.0, maxval = 5.0, step = 0.1, group = grpCont)
 contMinBarGap   = input.int(3, "Min bars between same-direction continuation entries", minval = 0, maxval = 50, group = grpCont)
@@ -887,7 +891,7 @@ if rawSell
             ultraGrade     := sellGrade
             ultraAsiaRaid  := asiaRaidSell
             raidStr = asiaRaidSell ? raidTag : ""
-            label.new(bar_index, high, "MSS−⚡ " + sellGrade + raidStr, style = label.style_label_down, color = color.new(cSell, 60), textcolor = color.white, size = size.tiny)
+            label.new(bar_index, high, "MSS− READY " + sellGrade + raidStr, style = label.style_label_down, color = color.new(cSell, 35), textcolor = color.white, size = size.small)
             // FVG may complete on the MSS bar itself (Python includes sig_bar)
             if high < low[2]
                 ultraHuntShort := false
@@ -945,7 +949,7 @@ if rawBuy
             ultraGrade     := buyGrade
             ultraAsiaRaid  := asiaRaidBuy
             raidStrB = asiaRaidBuy ? raidTag : ""
-            label.new(bar_index, low, "MSS+⚡ " + buyGrade + raidStrB, style = label.style_label_up, color = color.new(cBuy, 60), textcolor = color.white, size = size.tiny)
+            label.new(bar_index, low, "MSS+ READY " + buyGrade + raidStrB, style = label.style_label_up, color = color.new(cBuy, 35), textcolor = color.white, size = size.small)
             if low > high[2]
                 ultraHuntLong  := false
                 ultraPendLong  := true
@@ -1052,8 +1056,8 @@ if ultraPendShort and not na(ultraFvgBar) and bar_index > ultraFvgBar
         ultraEntrySell := true
         ultraSellCount += 1
         raidMark = ultraAsiaRaid ? raidTag : ""
-        label.new(bar_index, high, "ULTRA SELL " + ultraGrade + " (" + str.tostring(ultraScore) + ")" + raidMark,
-            style = label.style_label_down, color = color.new(cUltra, 0), textcolor = color.black, size = size.normal)
+        label.new(bar_index, high, "▲ ULTRA SELL " + ultraGrade + " (" + str.tostring(ultraScore) + ")" + raidMark,
+            style = label.style_label_down, color = color.new(cUltra, 0), textcolor = color.black, size = size.large)
         if ultraScore >= alertMinScore
             alert("QT-Ultra ULTRA SELL " + ultraGrade + " (" + str.tostring(ultraScore) + ")" + raidMark, alert.freq_once_per_bar_close)
         ultraHuntShort := false
@@ -1084,8 +1088,8 @@ if ultraPendLong and not na(ultraFvgBar) and bar_index > ultraFvgBar
         ultraEntryBuy := true
         ultraBuyCount += 1
         raidMarkB = ultraAsiaRaid ? raidTag : ""
-        label.new(bar_index, low, "ULTRA BUY " + ultraGrade + " (" + str.tostring(ultraScore) + ")" + raidMarkB,
-            style = label.style_label_up, color = color.new(cUltra, 0), textcolor = color.black, size = size.normal)
+        label.new(bar_index, low, "▲ ULTRA BUY " + ultraGrade + " (" + str.tostring(ultraScore) + ")" + raidMarkB,
+            style = label.style_label_up, color = color.new(cUltra, 0), textcolor = color.black, size = size.large)
         if ultraScore >= alertMinScore
             alert("QT-Ultra ULTRA BUY " + ultraGrade + " (" + str.tostring(ultraScore) + ")" + raidMarkB, alert.freq_once_per_bar_close)
         ultraHuntLong := false
