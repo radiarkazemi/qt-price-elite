@@ -1,42 +1,20 @@
-# QT Price — Complete
+# QT Price — Ultra Pro Max (v1.4)
 
-Single-file TradingView Pine Script (v6) for ICT-style confluence trading.
+## Paste
+https://raw.githubusercontent.com/radiarkazemi/qt-price-elite/COMMIT/QT-Price-Ultra-Pro-Max.txt  
+Header must say **`v1.4`**.
 
-## Use this file
+## NFP — honest answer
+You **cannot** know the NFP buy/sell direction 1 minute early. The number is embargoed until **08:30 NY**. Anyone claiming otherwise is guessing.
 
-**`QT-Price-Complete.txt`** — paste into TradingView → Pine Editor → Add to chart.
+What v1.4 **does**:
+- Detects **1st Friday 08:30 NY**
+- Warns as the window opens + ~1m before (**DIR UNKNOWN**)
+- Marks the print bar
+- Optionally **blocks Ultra entries** 2m before → 15m after (default) so you don’t chase the spike / fake CONT into it
+- Flags pre-news **coil** (ATR compression) as context only — not a buy signal
 
-Remove every other QT / Sniper / Signal / PRO / Orca indicator from the chart. One script only.
+**How to trade NFP with this:** flatten into the warn → stand aside for the print → after the block window, trade only fresh **`ULTRA`** reclaim setups in the *post*-NFP structure.
 
-## What’s inside
-
-| Layer | What it does |
-|--------|----------------|
-| **Core** | ERL sweep → frozen MSS entry |
-| **Trend Guard** | Blocks fading into active impulse |
-| **Strength** | NORMAL / ◆STRONG / ⚡ELITE scoring |
-| **FVG** | Fair Value Gaps (draw + score) |
-| **CISD** | Change in State of Delivery |
-| **MSS** | Market Structure Shift (core + score weight) |
-| **Order Blocks** | Last opposing candle before displacement |
-| **Liquidity** | Equal highs/lows zones + sweep context |
-| **MTF** | Multi-timeframe bias panel |
-| **SL/TP** | On-chart R:R + win-rate dashboard |
-
-## Recommended settings
-
-| Chart | Display mode |
-|-------|----------------|
-| 1m | `Strong+ only` |
-| 5m | `All + dim weak` |
-| 15m | `All + dim weak` |
-
-Alerts: prefer **QT STRONG** / **QT ELITE**.
-
-## Archive
-
-Older experiments (Elite, PRO v2.x, Sniper, Signal, Orca) live under `archive/` for reference only.
-
-## Disclaimer
-
-Educational / research tooling. No win-rate is guaranteed. Always validate on your symbol and timeframe.
+## Profiles
+**Core → Instrument profile:** `Gold (XAU)` (default) or `Nasdaq (NDX/NQ)`.
